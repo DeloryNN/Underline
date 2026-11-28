@@ -1,0 +1,20 @@
+# Build output and release package
+*.exe
+*.pdb
+dist/
+
+# Personal settings, cache and logs
+settings.ini
+cache/
+error.log
+*.log
+
+# Large downloaded files (included in the release zip; see README to get them when building from source)
+translation/engine/
+translation/models/
+
+# Old backups
+*.yedek*
+
+# Logo export output
+logo-*.png
