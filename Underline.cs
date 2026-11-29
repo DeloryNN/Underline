@@ -1371,6 +1371,10 @@ class Pencere : Form
     string yaziTipi = "Segoe UI Semibold";
     bool kalin;
     int sadeOlcek = 100;        // sade altyazıda çeviri yazısı, orijinal altyazıya göre yüzde
+    // Sade altyazı görünümü (settings.ini SadeGorunum): "klasik" (koyu kutu, her altyazıya göre boyutlanır),
+    // "sabit" (koyu kutu, en büyük altyazıya göre büyür, küçülmez), "video" (kutu yok, İngilizce videonun renkleriyle örtülür)
+    string sadeGorunum = "klasik";
+    int sadeOpak = 95;          // koyu kutunun opaklığı (%; SadeOpaklik). 100 olamaz: pencere ekran kopyasından gizlenemez
     readonly System.Windows.Forms.Timer zamanlayici = new System.Windows.Forms.Timer();
     ContextMenuStrip menu;
 
@@ -1404,6 +1408,10 @@ class Pencere : Form
         yaziTipi = Ayarlar.Metin("YaziTipi", "Segoe UI Semibold");
         kalin = Ayarlar.Evet("KalinYazi", false);
         sadeOlcek = Math.Max(50, Math.Min(200, Ayarlar.Sayi("SadeOlcek", 100)));
+        sadeGorunum = GorunumKodu(Ayarlar.Metin("SadeGorunum", "klasik"));
+        int sgi = Array.IndexOf(args, "--sade-gorunum");
+        if (sgi >= 0 && sgi + 1 < args.Length) sadeGorunum = GorunumKodu(args[sgi + 1]);
+        sadeOpak = Math.Max(40, Math.Min(95, Ayarlar.Sayi("SadeOpaklik", 95)));
         int ti = Array.IndexOf(args, "--tema");
         if (ti >= 0 && ti + 1 < args.Length) Tema.Su = Tema.Bul(args[ti + 1]);
         int yi = Array.IndexOf(args, "--yazitipi");
@@ -1571,6 +1579,7 @@ class Pencere : Form
         otoOge.Click += (s, e) => OtoDegis(!otomatik);
         var sadeOge = new ToolStripMenuItem(Program.L("Sade altyazı  (yalnızca çeviri, arayüz yok)", "Clean subtitles  (translation only, no window)"));
         sadeOge.Click += (s, e) => SadeDegis(true);
+        var gorunumOge = SadeGorunumMenusu();
         var ocrMenu = new ToolStripMenuItem(Program.L("Altyazının dili", "Subtitle language"));
         foreach (var d in EkranOkuyucu.Diller())
         {
@@ -1736,14 +1745,14 @@ class Pencere : Form
 
         menu.Items.AddRange(new ToolStripItem[] {
             mSarki, mAltyazi, new ToolStripSeparator(),
-            sadeOge, otoOge, bolgeSec, ocrMenu, senk, yenile, new ToolStripSeparator(),
+            sadeOge, gorunumOge, otoOge, bolgeSec, ocrMenu, senk, yenile, new ToolStripSeparator(),
             hedefMenu, motorMenu, new ToolStripSeparator(),
             tema, yaziTip, yazi, saydam, ustte, arayuz, new ToolStripSeparator(),
             hakkinda, cik });
         menu.Opening += (s, e) =>
         {
             mSarki.Checked = !altyaziMi; mAltyazi.Checked = altyaziMi;
-            sadeOge.Visible = otoOge.Visible = bolgeSec.Visible = ocrMenu.Visible = altyaziMi;
+            sadeOge.Visible = gorunumOge.Visible = otoOge.Visible = bolgeSec.Visible = ocrMenu.Visible = altyaziMi;
             otoOge.Checked = otomatik;
             senk.Visible = yenile.Visible = !altyaziMi;
             ustte.Checked = TopMost;
@@ -1863,6 +1872,53 @@ class Pencere : Form
         yaziBoyu = v;
         if (onizlemeDosya == null) { Ayarlar.Yaz("YaziBoyu", v); Ayarlar.Kaydet(); }
         gosterilen = ""; Invalidate();
+    }
+
+    static string GorunumKodu(string s) { return s == "sabit" || s == "video" ? s : "klasik"; }
+
+    // Altyazı moduna özel "Sade altyazı görünümü" menüsü: üç görünüm + koyu kutunun opaklığı
+    ToolStripMenuItem SadeGorunumMenusu()
+    {
+        var m = new ToolStripMenuItem(Program.L("Sade altyazı görünümü", "Clean subtitle style"));
+        var gorunumler = new List<ToolStripMenuItem>();
+        foreach (var b in new[] {
+            new[] { "klasik", Program.L("Klasik kutu  (her altyazıya göre boyutlanır)", "Classic box  (sized to each subtitle)") },
+            new[] { "sabit",  Program.L("Sabit kutu  (boyutu değişmez, yalnızca yazı değişir)", "Fixed box  (size stays, only the text changes)") },
+            new[] { "video",  Program.L("Kutusuz  (videoya karışır, gerçek altyazı gibi)", "No box  (blends into the video, like real subtitles)") } })
+        {
+            string v = b[0];
+            var it = new ToolStripMenuItem(b[1]) { Tag = v };
+            it.Click += (s, e) =>
+            {
+                sadeGorunum = v;
+                if (onizlemeDosya == null) { Ayarlar.Yaz("SadeGorunum", v); Ayarlar.Kaydet(); }
+                sabitAnahtar = ""; sadeImza = "\u0002"; if (sade) SadeGuncelle();
+            };
+            gorunumler.Add(it); m.DropDownItems.Add(it);
+        }
+        var opak = new ToolStripMenuItem(Program.L("Kutunun opaklığı", "Box opacity"));
+        foreach (var v0 in new[] { 95, 85, 75, 65, 50 })
+        {
+            int v = v0;
+            var it = new ToolStripMenuItem("%" + v + (v == 95 ? Program.L("  (varsayılan)", "  (default)") : "")) { Tag = v };
+            if (!Program.Tr) it.Text = v + "%" + (v == 95 ? "  (default)" : "");
+            it.Click += (s, e) =>
+            {
+                sadeOpak = v;
+                if (onizlemeDosya == null) { Ayarlar.Yaz("SadeOpaklik", v); Ayarlar.Kaydet(); }
+                sadeImza = "\u0002"; if (sade) SadeGuncelle();
+            };
+            opak.DropDownItems.Add(it);
+        }
+        opak.DropDownOpening += (s, e) => Isaretle(opak.DropDownItems, sadeOpak);
+        m.DropDownItems.Add(new ToolStripSeparator());
+        m.DropDownItems.Add(opak);
+        m.DropDownOpening += (s, e) =>
+        {
+            foreach (var it in gorunumler) it.Checked = (string)it.Tag == sadeGorunum;
+            opak.Enabled = sadeGorunum != "video";   // kutusuz görünümde kutu yok
+        };
+        return m;
     }
 
     ToolStripItem[] SadeBoyOgeleri()
@@ -2501,7 +2557,7 @@ class Pencere : Form
                 var sb = new ToolStripMenuItem(Program.L("Çeviri yazısı boyu", "Translation text size"));
                 sb.DropDownItems.AddRange(SadeBoyOgeleri());
                 sb.DropDownOpening += (s, e) => Isaretle(sb.DropDownItems, sadeOlcek);
-                sadeMenu.Items.AddRange(new ToolStripItem[] { don, bs, sb, new ToolStripSeparator(), kp });
+                sadeMenu.Items.AddRange(new ToolStripItem[] { don, bs, sb, SadeGorunumMenusu(), new ToolStripSeparator(), kp });
             }
             if (katman == null)
             {
@@ -2543,6 +2599,10 @@ class Pencere : Form
     float sadeEm;               // çeviri yazı boyu (piksel); altyazıdan altyazıya ancak belirgin farkla değişir
     int sadeStil;               // sade yazı tipinin stili (SadeAileHazirla)
     int sadeSatir;              // şeridin ait olduğu altyazının İngilizce satır sayısı
+    // Sabit kutu: o bölgede (ve o yazı boyunda) çizilen en büyük şerit; bölge/yazı boyu/yazı tipi değişince sıfırlanır
+    Rectangle sabitBant;
+    string sabitAnahtar = "";
+    int sadeCizim;              // son çizim zamanı (kutusuz görünümde videodan alınan zemini tazelemek için)
 
     void SadeGuncelle()
     {
@@ -2565,8 +2625,12 @@ class Pencere : Form
         k = sadeKutu;
         float em = (float)Math.Round((sadeEm > 0 ? sadeEm : 30) * sadeOlcek / 100f);
 
-        string imza = yok ? "" : t + "\u0001" + k + "\u0001" + em + "\u0001" + b + "\u0001" + sadeSatir;
-        if (imza == sadeImza) return;
+        bool video = sadeGorunum == "video", sabit = sadeGorunum == "sabit";
+        string imza = yok ? "" : t + "\u0001" + k + "\u0001" + em + "\u0001" + b + "\u0001" + sadeSatir + "\u0001" + sadeGorunum + "\u0001" + sadeOpak;
+        // Kutusuz görünümde zemin videodan alındığı için yazı aynı kalsa da ~150 ms'de bir tazelenir
+        bool tazele = video && imza.Length > 0 && imza == sadeImza && Environment.TickCount - sadeCizim > 150;
+        if (imza == sadeImza && !tazele) return;
+        bool yeni = imza != sadeImza;
         sadeImza = imza;
         if (yok) { katman.Gizle(); return; }
 
@@ -2574,10 +2638,11 @@ class Pencere : Form
         var ekran = Screen.FromRectangle(b).Bounds;
         Rectangle ing = k.IsEmpty ? new Rectangle(b.X, b.Y + b.Height / 2 - 12, b.Width, 24) : k;
         // k yazının kendi piksellerine göre (sıkı); siyah kenar çizgisi ve yumuşatma payı için biraz büyütülür
-        int kenar = Math.Max(2, (int)Math.Round(em * 0.08f));
+        int kenar = Math.Max(2, (int)Math.Round(em * (video ? 0.15f : 0.08f)));
         ing = Rectangle.Inflate(ing, kenar, kenar);
         // Kutu iç boşluğu: yanlarda yazı boyunun ~%40'ı, üst-altta ~%15'i (eskiden %55 / %28 + sabit pay)
         int padX = Math.Max(8, (int)Math.Round(em * 0.4f)), padY = Math.Max(4, (int)Math.Round(em * 0.15f));
+        if (video) { padX = Math.Max(4, (int)(em * 0.15f)); padY = Math.Max(3, (int)(em * 0.1f)); }
         bool hata = t.StartsWith("(");
         float boy = hata ? em * 0.7f : em;
         int enGenis = ekran.Width - 40 - 2 * padX;
@@ -2595,7 +2660,7 @@ class Pencere : Form
 
         using (var yol = new GraphicsPath())
         {
-            Rectangle bant = Rectangle.Inflate(ing, padX / 2, padY / 2);
+            Rectangle bant = video ? ing : Rectangle.Inflate(ing, padX / 2, padY / 2);
             float dx = 0, dy = 0;
             if (t.Length > 0)
             {
@@ -2613,25 +2678,51 @@ class Pencere : Form
                 var ts = Rectangle.Round(new RectangleF(tb.X + dx, tb.Y + dy, tb.Width, tb.Height));
                 bant = Rectangle.Union(bant, Rectangle.Inflate(ts, padX, padY));
             }
+            if (sabit)
+            {
+                // Sabit kutu: bu bölgede daha önce çizilen en büyük şeritle birleştir; kutu yalnızca büyür.
+                // Hata mesajları, çevirisi gelmemiş kareler ve ekranı neredeyse kaplayan okumalar büyütmez.
+                string anahtar = b + "|" + em + "|" + sadeAile.Name + "|" + sadeStil;
+                if (anahtar != sabitAnahtar) { sabitAnahtar = anahtar; sabitBant = Rectangle.Empty; }
+                if (!sabitBant.IsEmpty) bant = Rectangle.Union(bant, sabitBant);
+                if (t.Length > 0 && !hata && bant.Width < ekran.Width * 0.9f) sabitBant = bant;
+            }
             bant.Intersect(ekran);
             if (bant.Width < 4 || bant.Height < 4) { katman.Gizle(); return; }
+            if (sabit && t.Length > 0)
+            {
+                // Yazı sabit kutunun ortasında dursun
+                var tb = yol.GetBounds();
+                dx = bant.X + bant.Width / 2f - (tb.X + tb.Width / 2);
+                dy = bant.Y + bant.Height / 2f - (tb.Y + tb.Height / 2);
+            }
             using (var m = new Matrix()) { m.Translate(dx - bant.X, dy - bant.Y); yol.Transform(m); }
 
-            // Köşeleri pencerenin Region'ı keser (yarıçap yazı boyuyla orantılı); resim düz zemin + yazı (PArgb: hızlı çizim)
+            // Kutu görünümünde köşeleri pencerenin Region'ı keser (yarıçap yazı boyuyla orantılı); resim düz zemin + yazı (PArgb: hızlı çizim)
             var bmp = new Bitmap(bant.Width, bant.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                g.Clear(SadeKatman.Zemin);
+                if (video) VideoZemin(bmp, bant, ekran); else g.Clear(SadeKatman.Zemin);
                 if (t.Length > 0)
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (var br = new SolidBrush(hata ? soluk : Tema.Su.SadeYazi)) g.FillPath(br, yol);
+                    if (video)
+                    {
+                        // Gerçek altyazı gibi: beyaz yazı, siyah kenar
+                        using (var kalem = new Pen(Color.FromArgb(230, 0, 0, 0), Math.Max(3f, em * 0.14f)) { LineJoin = LineJoin.Round })
+                            g.DrawPath(kalem, yol);
+                        using (var br = new SolidBrush(hata ? Color.FromArgb(200, 200, 200) : Color.White)) g.FillPath(br, yol);
+                    }
+                    else
+                        using (var br = new SolidBrush(hata ? soluk : Tema.Su.SadeYazi)) g.FillPath(br, yol);
                 }
             }
-            katman.Ciz(bmp, bant.Location, Math.Max(8, Math.Min(18, (int)Math.Round(em * 0.55f))));
+            // Kutusuz görünüm neredeyse tam opak (1.0 olamaz: pencere ekran kopyasından gizlenemez, program kendi şeridini okur)
+            katman.Ciz(bmp, bant.Location, video ? 0 : Math.Max(8, Math.Min(18, (int)Math.Round(em * 0.55f))), video ? 0.99 : sadeOpak / 100.0);
+            sadeCizim = Environment.TickCount;
             if (sadeSon != null) sadeSon.Dispose();
             sadeSon = bmp; sadeKonum = bant.Location;
-            Kayit.Yaz("şerit " + bant + " yazı " + em.ToString("0") + " harf " + yk.ToString("0") + " satır " + sadeSatir + " kutu " + k);
+            if (yeni) Kayit.Yaz("şerit " + bant + " yazı " + em.ToString("0") + " harf " + yk.ToString("0") + " satır " + sadeSatir + " görünüm " + sadeGorunum + " kutu " + k);
         }
     }
 
@@ -2639,6 +2730,81 @@ class Pencere : Form
     // arasında %30 fark var). Bu yüzden sabit çarpan yerine orijinal metin seçili yazı tipiyle çizilip aynı ölçü
     // (kelime başına mürekkep yüksekliği, en büyüğü) alınır; yazı boyu bunu altyazıdakine eşitleyecek şekilde seçilir.
     // %12'den küçük farklarda eski boy korunur: altyazıdan altyazıya yazı boyu zıplamasın.
+    // Kutusuz görünümün zemini: şeridin hemen üstündeki ve altındaki birkaç piksel satırı videodan okunur (şerit penceresi
+    // ekran kopyasında görünmez), her sütunda üstten alta renk geçişi yapılır, yatayda yumuşatılır. İngilizce yazı böylece
+    // videonun o anki renkleriyle örtülür; kenarlar çevreyle aynı renkte olduğu için kutu gibi durmaz.
+    Bitmap videoTampon;
+    void VideoZemin(Bitmap hedef, Rectangle bant, Rectangle ekran)
+    {
+        const int satir = 3;
+        var kap = Rectangle.FromLTRB(bant.Left, Math.Max(ekran.Top, bant.Top - satir), bant.Right, Math.Min(ekran.Bottom, bant.Bottom + satir));
+        if (videoTampon == null || videoTampon.Width < kap.Width || videoTampon.Height < kap.Height)
+        {
+            if (videoTampon != null) videoTampon.Dispose();
+            videoTampon = new Bitmap(Math.Max(kap.Width, 64), Math.Max(kap.Height, 32), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        }
+        EkranKopyala(videoTampon, kap);
+        int w = bant.Width, h = bant.Height;
+        int ust = bant.Top - kap.Top, alt = bant.Bottom - kap.Top;   // tampondaki şerit sınırları
+        int ustN = Math.Max(0, ust), altN = Math.Max(0, kap.Height - alt);
+        var kaynak = videoTampon.LockBits(new Rectangle(0, 0, kap.Width, kap.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var u = new float[w * 3]; var a = new float[w * 3];
+        try
+        {
+            int adim = kaynak.Stride;
+            var sat = new byte[adim];
+            Action<int, float[], float> topla = (y, dizi, oran) =>
+            {
+                Marshal.Copy(kaynak.Scan0 + y * adim, sat, 0, adim);
+                for (int x = 0; x < w; x++) { dizi[x * 3] += sat[x * 4] * oran; dizi[x * 3 + 1] += sat[x * 4 + 1] * oran; dizi[x * 3 + 2] += sat[x * 4 + 2] * oran; }
+            };
+            // Üst/alt satır yoksa (ekran kenarı) şeridin kendi ilk/son satırı kullanılır
+            if (ustN > 0) for (int y = 0; y < ustN; y++) topla(y, u, 1f / ustN); else topla(Math.Max(0, ust), u, 1f);
+            if (altN > 0) for (int y = alt; y < kap.Height; y++) topla(y, a, 1f / altN); else topla(Math.Min(kap.Height - 1, alt - 1), a, 1f);
+        }
+        finally { videoTampon.UnlockBits(kaynak); }
+        Yumusat(u, w, 10); Yumusat(a, w, 10);
+
+        var bd = hedef.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            var sat = new byte[bd.Stride];
+            for (int y = 0; y < h; y++)
+            {
+                float t = h > 1 ? y / (float)(h - 1) : 0, s = 1 - t;
+                for (int x = 0; x < w; x++)
+                {
+                    sat[x * 4]     = (byte)(u[x * 3] * s + a[x * 3] * t);
+                    sat[x * 4 + 1] = (byte)(u[x * 3 + 1] * s + a[x * 3 + 1] * t);
+                    sat[x * 4 + 2] = (byte)(u[x * 3 + 2] * s + a[x * 3 + 2] * t);
+                    sat[x * 4 + 3] = 255;
+                }
+                Marshal.Copy(sat, 0, bd.Scan0 + y * bd.Stride, w * 4);
+            }
+        }
+        finally { hedef.UnlockBits(bd); }
+    }
+
+    // Yatay kutu bulanıklığı (r yarıçap), iki geçiş
+    static void Yumusat(float[] d, int w, int r)
+    {
+        var tmp = new float[d.Length];
+        for (int gecis = 0; gecis < 2; gecis++)
+            for (int c = 0; c < 3; c++)
+            {
+                float top = 0; int n = 0;
+                for (int x = 0; x < Math.Min(w, r + 1); x++) { top += d[x * 3 + c]; n++; }
+                for (int x = 0; x < w; x++)
+                {
+                    tmp[x * 3 + c] = top / n;
+                    int ek = x + r + 1, cik = x - r;
+                    if (ek < w) { top += d[ek * 3 + c]; n++; }
+                    if (cik >= 0) { top -= d[cik * 3 + c]; n--; }
+                }
+                for (int x = 0; x < w; x++) d[x * 3 + c] = tmp[x * 3 + c];
+            }
+    }
+
     void YaziBoyuAyarla(double yk, string orj)
     {
         SadeAileHazirla();
@@ -2969,11 +3135,13 @@ class SadeKatman : Form
 
     // DİKKAT: Opacity 1.0 yapılırsa pencere katmanlı olmaz, ekran kopyasından gizlenemez (program kendi şeridini okur)
     int yaricap = -1;
-    public void Ciz(Bitmap bmp, Point konum, int r)
+    public void Ciz(Bitmap bmp, Point konum, int r, double opak)
     {
         resim = bmp;
         if (!IsHandleCreated) CreateHandle();
         if (r != yaricap) { yaricap = r; bolgeBoyu = Size.Empty; }
+        opak = Math.Max(0.3, Math.Min(0.99, opak));
+        if (Math.Abs(Opacity - opak) > 0.004) Opacity = opak;
         // NOACTIVATE (+ ilk seferde SHOWWINDOW); en üstte kal (oynatıcı tam ekrana geçse bile)
         SetWindowPos(Handle, new IntPtr(-1), konum.X, konum.Y, bmp.Width, bmp.Height, 0x0010 | (gorunur ? 0u : 0x0040u));
         gorunur = true;
@@ -2981,7 +3149,8 @@ class SadeKatman : Form
         {
             bolgeBoyu = bmp.Size;
             var eski = Region;
-            using (var p = new GraphicsPath())
+            if (yaricap <= 0) Region = null;   // kutusuz görünüm: düz dikdörtgen (kenarları videoyla aynı renkte)
+            else using (var p = new GraphicsPath())
             {
                 int d = Math.Min(yaricap * 2, bmp.Height), w = bmp.Width, h = bmp.Height;
                 p.AddArc(0, 0, d, d, 180, 90); p.AddArc(w - d, 0, d, d, 270, 90);
