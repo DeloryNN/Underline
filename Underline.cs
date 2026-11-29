@@ -1591,20 +1591,20 @@ class Pencere : Form
         dilMenusu.Opening += (s, e) => Isaretle(dilMenusu.Items, Servis.Hedef);
 
         // Mod
-        var mSarki = new ToolStripMenuItem(Program.L("♪  Şarkı modu  (sözleri bulur)", "♪  Song mode  (finds the lyrics)"));
-        var mAltyazi = new ToolStripMenuItem(Program.L("▤  Altyazı modu  (ekrandaki altyazıyı okur)", "▤  Subtitle mode  (reads on-screen subtitles)"));
+        var mSarki = new ToolStripMenuItem(Program.L("♪  Şarkı sözleri", "♪  Song lyrics"));
+        var mAltyazi = new ToolStripMenuItem(Program.L("▤  Ekran altyazısı", "▤  On-screen subtitles"));
         mSarki.Click += (s, e) => ModDegis("sarki");
         mAltyazi.Click += (s, e) => ModDegis("altyazi");
 
         // Altyazı moduna özel
         var bolgeSec = new ToolStripMenuItem(Program.L("Altyazı bölgesini seç…", "Select subtitle area…"));
         bolgeSec.Click += (s, e) => BolgeSec();
-        var otoOge = new ToolStripMenuItem(Program.L("Altyazıyı otomatik bul  (bölge seçmeden)", "Find subtitles automatically  (no area needed)"));
+        var otoOge = new ToolStripMenuItem(Program.L("Altyazıyı otomatik bul", "Detect subtitles automatically"));
         otoOge.Click += (s, e) => OtoDegis(!otomatik);
-        var sadeOge = new ToolStripMenuItem(Program.L("Sade altyazıyı aç  (yalnızca çeviri)", "Open clean subtitles  (translation only)"));
+        var sadeOge = new ToolStripMenuItem(Program.L("Sade altyazıya geç", "Switch to clean subtitles"));
         sadeOge.Click += (s, e) => SadeDegis(true);
         var gorunumOge = SadeGorunumMenusu();
-        var ocrMenu = new ToolStripMenuItem(Program.L("Altyazının dili", "Subtitle language"));
+        var ocrMenu = new ToolStripMenuItem(Program.L("Altyazı dili", "Subtitle language"));
         foreach (var d in EkranOkuyucu.Diller())
         {
             string k = d.Key;
@@ -1766,22 +1766,22 @@ class Pencere : Form
         var modMenu = new ToolStripMenuItem(Program.L("Mod", "Mode"));
         modMenu.DropDownItems.AddRange(new ToolStripItem[] { mSarki, mAltyazi });
         var altyaziMenu = new ToolStripMenuItem(Program.L("Altyazı", "Subtitles"));
-        altyaziMenu.DropDownItems.AddRange(new ToolStripItem[] { sadeOge, new ToolStripSeparator(), otoOge, bolgeSec, ocrMenu });
+        altyaziMenu.DropDownItems.AddRange(new ToolStripItem[] { sadeOge, gorunumOge, new ToolStripSeparator(), otoOge, bolgeSec, ocrMenu });
         var sozMenu = new ToolStripMenuItem(Program.L("Sözler", "Lyrics"));
         sozMenu.DropDownItems.AddRange(new ToolStripItem[] { senk, yenile });
         var ceviriMenu = new ToolStripMenuItem(Program.L("Çeviri", "Translation"));
         ceviriMenu.DropDownItems.AddRange(new ToolStripItem[] { hedefMenu, motorMenu });
         saydam.Text = Program.L("Pencere saydamlığı", "Window opacity");
-        var pencereMenu = new ToolStripMenuItem(Program.L("Pencere görünümü", "Window appearance"));
+        var pencereMenu = new ToolStripMenuItem(Program.L("Görünüm", "Appearance"));
         pencereMenu.DropDownItems.AddRange(new ToolStripItem[] { tema, yaziTip, yazi, saydam, new ToolStripSeparator(), ustte, arayuz });
 
         menu.Items.AddRange(new ToolStripItem[] {
-            modMenu, altyaziMenu, sozMenu, gorunumOge, ceviriMenu, pencereMenu, new ToolStripSeparator(),
+            modMenu, altyaziMenu, sozMenu, ceviriMenu, pencereMenu, new ToolStripSeparator(),
             hakkinda, cik });
         menu.Opening += (s, e) =>
         {
             mSarki.Checked = !altyaziMi; mAltyazi.Checked = altyaziMi;
-            altyaziMenu.Visible = gorunumOge.Visible = altyaziMi;
+            altyaziMenu.Visible = altyaziMi;
             sozMenu.Visible = !altyaziMi;
             otoOge.Checked = otomatik;
             ustte.Checked = TopMost;
@@ -1936,7 +1936,7 @@ class Pencere : Form
     ToolStripMenuItem RenkMenusu(string baslik, string[][] renkler, Func<Color> temaRengi, Func<string> oku, Action<string> yaz)
     {
         var m = new ToolStripMenuItem(baslik);
-        var temaOge = new ToolStripMenuItem(Program.L("Temaya uygun  (varsayılan)", "Match the theme  (default)")) { Tag = "" };
+        var temaOge = new ToolStripMenuItem(Program.L("Temayla aynı  (varsayılan)", "Same as theme  (default)")) { Tag = "" };
         temaOge.Click += (s, e) => yaz("");
         m.DropDownItems.Add(temaOge);
         m.DropDownItems.Add(new ToolStripSeparator());
@@ -1958,13 +1958,13 @@ class Pencere : Form
     // Altyazı moduna özel "Sade altyazı görünümü" menüsü: kutu tipi, renkler, opaklık, çeviri boyu (her biri alt menüde)
     ToolStripMenuItem SadeGorunumMenusu()
     {
-        var m = new ToolStripMenuItem(Program.L("Sade altyazı görünümü", "Clean subtitle style"));
-        var tip = new ToolStripMenuItem(Program.L("Kutu", "Box"));
+        var m = new ToolStripMenuItem(Program.L("Altyazı stili", "Subtitle style"));
+        var tip = new ToolStripMenuItem(Program.L("Arka plan", "Background"));
         var gorunumler = new List<ToolStripMenuItem>();
         foreach (var b in new[] {
-            new[] { "klasik", Program.L("Klasik  (altyazıya göre boyutlanır)", "Classic  (sized to each subtitle)") },
-            new[] { "sabit",  Program.L("Sabit  (boyutu değişmez)", "Fixed  (size stays the same)") },
-            new[] { "video",  Program.L("Kutusuz  (videoya karışır)", "No box  (blends into the video)") } })
+            new[] { "klasik", Program.L("Uyumlu kutu  — altyazının boyuna göre", "Fitted box  — sized to each subtitle") },
+            new[] { "sabit",  Program.L("Sabit kutu  — boyutu hep aynı", "Fixed box  — always the same size") },
+            new[] { "video",  Program.L("Kutusuz  — videonun üstüne yazar", "No box  — drawn over the video") } })
         {
             string v = b[0];
             var it = new ToolStripMenuItem(b[1]) { Tag = v };
@@ -1978,7 +1978,7 @@ class Pencere : Form
         }
         tip.DropDownOpening += (s, e) => { foreach (var it in gorunumler) it.Checked = (string)it.Tag == sadeGorunum; };
 
-        var kutuRenk = RenkMenusu(Program.L("Kutu rengi", "Box color"), new[] {
+        var kutuRenk = RenkMenusu(Program.L("Arka plan rengi", "Background color"), new[] {
                 new[] { "#000000", Program.L("Siyah", "Black") },
                 new[] { "#26262B", Program.L("Koyu gri", "Dark gray") },
                 new[] { "#141E3C", Program.L("Lacivert", "Navy") },
@@ -2001,7 +2001,7 @@ class Pencere : Form
         boy.DropDownItems.AddRange(SadeBoyOgeleri());
         boy.DropDownOpening += (s, e) => Isaretle(boy.DropDownItems, sadeOlcek);
 
-        var opak = new ToolStripMenuItem(Program.L("Kutu opaklığı", "Box opacity"));
+        var opak = new ToolStripMenuItem(Program.L("Arka plan opaklığı", "Background opacity"));
         foreach (var v0 in new[] { 100, 95, 85, 75, 65, 50 })
         {
             int v = v0;
