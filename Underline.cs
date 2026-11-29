@@ -21,8 +21,8 @@ using Windows.Media.Control;
 [assembly: AssemblyTitle("Underline")]
 [assembly: AssemblyProduct("Underline")]
 [assembly: AssemblyDescription("Underline Çeviri / Underline Translate — şarkı sözü ve altyazı çevirisi")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Kayit
 {
@@ -253,6 +253,25 @@ static class Servis
     public static YerelCeviri Yerel;
     public static volatile bool YerelOnce = true;   // true: önce bilgisayardaki model; false: önce Google
 
+    // Yeni motor: OPUS-MT (Opus.cs). Eski motorlar (Firefox modeli + translateLocally, Google, MyMemory) şimdilik
+    // pasif: kodları duruyor, EskiMotorlar = true yapılırsa eskisi gibi çalışır (kullanıcının kararı, 2026-11-29).
+    public static OpusCeviri Opus;
+    public const bool EskiMotorlar = false;
+
+    public static string DesteklenmiyorMesaji(string kaynak)
+    {
+        if (Opus == null || !Opus.Var) return Program.L("Çeviri modeli bulunamadı (translation\\opus klasörü)", "Translation model not found (translation\\opus folder)");
+        return Program.L("Bu dil için çeviri modeli yok (şimdilik yalnızca İngilizce → Türkçe)", "No translation model for this language yet (English → Turkish only for now)");
+    }
+
+    static string OpusCevir(string metin, string kaynak)
+    {
+        if (kaynak != null && kaynak == Hedef) return metin;
+        if (Opus == null || !Opus.Destekler(kaynak, Hedef)) throw new NotSupportedException(DesteklenmiyorMesaji(kaynak));
+        SonServis = "OPUS-MT";
+        return Opus.Cevir(metin, kaynak, Hedef);
+    }
+
     static string YereldeCevir(string metin, string kaynak)
     {
         var r = Yerel.Cevir(metin, kaynak, Hedef);
@@ -262,6 +281,7 @@ static class Servis
 
     public static string CevirCanli(string metin, string kaynak)
     {
+        if (!EskiMotorlar) return OpusCevir(metin, kaynak);
         if (kaynak != null && kaynak == Hedef) return metin;
         bool yerelOlur = Yerel != null && Yerel.Destekler(kaynak, Hedef);
         if (yerelOlur && YerelOnce)
@@ -275,6 +295,197 @@ static class Servis
             if (yerelOlur && !YerelOnce) { try { return YereldeCevir(metin, kaynak); } catch { } }
             throw;
         }
+    }
+
+    // Altyazı (OCR) metnini çevirir. Küçük çeviri modeli bazı altyazı biçimlerinde bozuluyordu; önce düzeltir:
+    // - TAMAMI BÜYÜK HARF yazı anlamsız çevriliyordu → cümle düzenine çevrilir
+    // - OCR'ın "I" yerine okuduğu "l" / "|" ("l don't") olumsuzluğu kaybettiriyordu → "I"
+    // - "- Soru? - Cevap." iki konuşmacılı satırlarda model söz uyduruyordu → her konuşma ayrı çevrilir
+    // - Yalnızca yazılar çevrilir: [köşeli], (normal), {süslü} parantezlerin içi ayrı çevrilir, parantezler korunur;
+    //   ♪ # * gibi baştaki/sondaki işaretler olduğu gibi kalır; <i> gibi etiketler atılır
+    // onceki / oncekiCeviri: hemen önce gösterilen altyazı ve çevirisi (bağlam). Önceki altyazı cümle bitmeden
+    // kesildiyse ("I think that" → "we should go.") bu altyazı cümlenin tamamına göre çevrilir.
+    public static string CevirAltyazi(string metin, string kaynak, string onceki = null, string oncekiCeviri = null)
+    {
+        string m = Duzenle(metin, kaynak);
+        SonServis = "";
+        if (!EskiMotorlar && onceki != null && oncekiCeviri != null && Opus != null && Opus.Destekler(kaynak, Hedef))
+        {
+            string c = BagliCevir(Duzenle(onceki, kaynak), oncekiCeviri, m, kaynak);
+            if (c != null) return c;
+        }
+        return CevirAltyaziTek(m, kaynak);
+    }
+
+    static string Duzenle(string metin, string kaynak)
+    {
+        string m = Regex.Replace(metin, @"<[^<>]{0,12}>", " ");   // <i>, </i>, <b> ...
+        m = Regex.Replace(m, @"\s+", " ").Trim();
+        if (kaynak == "en") m = IngilizceDuzelt(m);
+        return m;
+    }
+
+    // Bölünmüş cümlenin devamı mı? Önceki altyazı . ! ? ile bitmiyorsa (… / ... devam işaretidir) ve iki altyazı da
+    // düz yazıysa (konuşma çizgisi, parantez, ♪ yok) birlikte çevrilir. Olmazsa null (normal çeviri yapılır).
+    static string BagliCevir(string onceki, string oncekiCeviri, string m, string kaynak)
+    {
+        Func<string, bool> duz = s => s.Length > 0 && !Regex.IsMatch(s, @"[\[\]\(\)\{\}♪♫#]|^[-–—]|\s[-–—]\s|^\p{Lu}[\p{Lu} .'-]{0,24}:");
+        if (!duz(onceki) || !duz(m)) return null;
+        bool oncekiDevam = Regex.IsMatch(onceki, @"(\.\.\.|…|,|;|:|[\p{L}\p{N}'])$");
+        // "..." ile biten altyazı bazen yarım bırakılmış sözdür; devamı sayılması için bu altyazı da "..." ya da küçük harfle başlamalı
+        bool buDevam = Regex.IsMatch(m, @"^(\.\.\.|…)") || char.IsLower(m[0]);
+        if (!oncekiDevam) return null;
+        if (Regex.IsMatch(onceki, @"(\.\.\.|…)$") && !buDevam) return null;
+        string k1 = Regex.Replace(onceki, @"\s*(\.\.\.|…)$", "");
+        string k2 = Regex.Replace(m, @"^(\.\.\.|…)\s*", "");
+        if (k1.Length == 0 || k2.Length == 0) return null;
+        // Türkçede fiil sonda olduğu için yarım cümle ayrı çevrilemiyor: ikinci altyazıda cümlenin TAMAMININ çevirisi
+        // gösterilir. (Önceki çeviriyi zorla devam ettirmek denendi; ilk yarı yanlış çevrildiyse devamı da bozuluyordu.)
+        try
+        {
+            string c = Opus.Cevir(k1 + " " + k2, kaynak, Hedef);
+            c = Temizle(c).Trim('♪', '♫', '#', '*', ' ');
+            if (c.Length < 2) return null;
+            SonServis = "OPUS-MT (bağlamlı)";
+            Kayit.Yaz("bağlamlı çeviri: [" + k1 + "] + [" + k2 + "] → " + c);
+            return c;
+        }
+        catch (Exception e) { Kayit.Yaz("bağlamlı çeviri başarısız: " + e.Message); return null; }
+    }
+
+    static string CevirAltyaziTek(string m, string kaynak)
+    {
+        // Konuşma çizgisi: en başta ya da cümle/parantez sonundan sonra ("... gidiyorsun? - Eve.") — "well - I mean" bölünmez
+        var parcalar = Regex.Split(m, @"^[-–—]\s*|(?<=[.!?…""\]\)♪])\s+[-–—]\s*(?=\S)");
+        var l = new List<string>();
+        foreach (var p in parcalar) if (p.Trim().Length > 0) l.Add(p.Trim());
+        if (l.Count >= 2)
+        {
+            var sb = new StringBuilder();
+            foreach (var p in l) { if (sb.Length > 0) sb.Append(' '); sb.Append("- ").Append(CevirParca(p, kaynak)); }
+            return sb.ToString();
+        }
+        return l.Count == 1 ? CevirParca(l[0], kaynak) : "";
+    }
+
+    // Parantezli kısımları ayırır; her yazı parçasını kendi başına çevirip işaretleri yerine koyar.
+    // [köşeli] ve {süslü} her yerde ayrılır (ses notları); (normal) parantez yalnızca baştaysa/sondaysa —
+    // cümle ortasındaki "(and I quote)" cümleyi bölmesin.
+    static string CevirParca(string p, string kaynak)
+    {
+        var sb = new StringBuilder();
+        var parcalar = new List<string>();
+        foreach (Match g in Regex.Matches(p, @"\[[^\]]*(?:\]|$)|\([^)]*(?:\)|$)|\{[^}]*(?:\}|$)|[^\[\(\{]+|[\[\(\{]")) parcalar.Add(g.Value);
+        for (int i = 1; i < parcalar.Count - 1; i++)
+        {
+            if (!parcalar[i].StartsWith("(") || parcalar[i - 1].StartsWith("[") || parcalar[i + 1].StartsWith("[")) continue;
+            // ortadaki (…) önceki ve sonraki düz yazıyla birleşir
+            parcalar[i - 1] = parcalar[i - 1] + parcalar[i] + parcalar[i + 1];
+            parcalar.RemoveRange(i, 2); i--;
+        }
+        foreach (var s0 in parcalar)
+        {
+            string s = s0;
+            // Konuşmacı adı ("JOHN:", "MARY ANN:") çevrilmez — tek başına da, "JOHN: Get in the car." gibi satır başında da
+            var ka = Regex.Match(s.Trim(), @"^(\p{Lu}[\p{Lu}\p{N} .'-]{1,24}:)(?:\s+(.*))?$", RegexOptions.Singleline);
+            if (ka.Success)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(ka.Groups[1].Value);
+                s = ka.Groups[2].Value;
+                if (s.Trim().Length == 0) continue;
+            }
+            string ac = "", ic = s, kap = "";
+            if (s.Length > 0 && "[({".IndexOf(s[0]) >= 0)
+            {
+                ac = s.Substring(0, 1);
+                char beklenen = s[0] == '[' ? ']' : s[0] == '(' ? ')' : '}';
+                bool kapali = s.Length > 1 && s[s.Length - 1] == beklenen;
+                kap = kapali ? s.Substring(s.Length - 1) : beklenen.ToString();   // OCR kapanışı kaçırdıysa tamamla
+                ic = s.Substring(1, s.Length - 1 - (kapali ? 1 : 0));
+            }
+            string c = ac.Length > 0 ? (SesNotu(ic.Trim(), kaynak) ?? CevirYazi(ic.Trim(), kaynak)) : CevirYazi(ic.Trim(), kaynak);
+            if (c.Length == 0 && ac.Length == 0) continue;
+            if (sb.Length > 0) sb.Append(' ');
+            sb.Append(ac).Append(c).Append(kap);
+        }
+        return Regex.Replace(sb.ToString(), @"\s+([,.!?…:;])", "$1").Trim();
+    }
+
+    // Altyazılardaki sık ses notları (işitme engelliler için): küçük model bunları çoğu zaman saçma çeviriyor
+    static readonly Dictionary<string, string> sesNotlari = new Dictionary<string, string> {
+        { "sighs", "iç çeker" }, { "sighing", "iç çekerek" }, { "sighs heavily", "derin iç çeker" }, { "gasps", "nefesi kesilir" }, { "gasping", "nefes nefese" },
+        { "laughs", "güler" }, { "laughing", "gülerek" }, { "laughter", "kahkahalar" }, { "laughs nervously", "gergin güler" },
+        { "chuckles", "kıkırdar" }, { "chuckling", "kıkırdayarak" }, { "chuckles softly", "hafifçe kıkırdar" }, { "giggles", "kıkırdar" }, { "giggling", "kıkırdayarak" },
+        { "scoffs", "burun kıvırır" }, { "groans", "inler" }, { "groaning", "inleyerek" }, { "grunts", "homurdanır" }, { "grunting", "homurdanarak" },
+        { "screams", "çığlık atar" }, { "screaming", "çığlık atarak" }, { "shouts", "bağırır" }, { "shouting", "bağırarak" }, { "yells", "bağırır" }, { "yelling", "bağırarak" },
+        { "cries", "ağlar" }, { "crying", "ağlayarak" }, { "sobs", "hıçkırarak ağlar" }, { "sobbing", "hıçkırarak ağlayarak" },
+        { "sniffles", "burnunu çeker" }, { "sniffs", "koklar" }, { "coughs", "öksürür" }, { "coughing", "öksürerek" },
+        { "whispers", "fısıldar" }, { "whispering", "fısıldayarak" }, { "mutters", "mırıldanır" }, { "muttering", "mırıldanarak" },
+        { "pants", "soluk soluğa" }, { "panting", "soluk soluğa" }, { "breathing heavily", "derin derin soluyarak" }, { "exhales", "nefes verir" },
+        { "clears throat", "boğazını temizler" }, { "sneezes", "hapşırır" }, { "yawns", "esner" }, { "humming", "mırıldanarak şarkı söylüyor" },
+        { "music", "müzik" }, { "music playing", "müzik çalıyor" }, { "upbeat music", "hareketli müzik" }, { "dramatic music", "dramatik müzik" },
+        { "tense music", "gergin müzik" }, { "soft music", "yumuşak müzik" }, { "music continues", "müzik devam ediyor" }, { "music stops", "müzik durur" },
+        { "applause", "alkışlar" }, { "cheering", "tezahürat" }, { "crowd cheering", "kalabalık tezahürat ediyor" }, { "silence", "sessizlik" },
+        { "door slams", "kapı çarpar" }, { "door closes", "kapı kapanır" }, { "door opens", "kapı açılır" }, { "door creaks", "kapı gıcırdar" },
+        { "knocking", "kapı çalınıyor" }, { "knocks", "kapı çalınır" }, { "knock on door", "kapı çalınır" }, { "footsteps", "ayak sesleri" },
+        { "phone ringing", "telefon çalıyor" }, { "phone rings", "telefon çalar" }, { "phone buzzing", "telefon titriyor" }, { "doorbell rings", "kapı zili çalar" },
+        { "gunshot", "silah sesi" }, { "gunshots", "silah sesleri" }, { "explosion", "patlama" }, { "thunder", "gök gürültüsü" },
+        { "dog barking", "köpek havlıyor" }, { "birds chirping", "kuşlar cıvıldıyor" }, { "siren wailing", "siren çalıyor" }, { "sirens wailing", "sirenler çalıyor" },
+        { "engine starts", "motor çalışır" }, { "tires screech", "lastikler cayırdar" }, { "glass shatters", "cam kırılır" },
+        { "indistinct chatter", "anlaşılmayan konuşmalar" }, { "indistinct talking", "anlaşılmayan konuşmalar" }, { "inaudible", "duyulmuyor" },
+        { "speaking spanish", "İspanyolca konuşuyor" }, { "speaking french", "Fransızca konuşuyor" }, { "continues", "devam eder" },
+    };
+    static string SesNotu(string ic, string kaynak)
+    {
+        if (kaynak != "en" || Hedef != "tr") return null;
+        string k = Regex.Replace(Regex.Replace(ic.ToLowerInvariant(), @"[^a-z ]", " "), @"\s+", " ").Trim();
+        string v;
+        if (!sesNotlari.TryGetValue(k, out v)) return null;
+        // Kaynak büyük harfle başlıyorsa çeviri de öyle (Türkçe kurallarıyla: i → İ)
+        return ic.Length > 0 && char.IsUpper(ic[0]) ? char.ToUpper(v[0], new System.Globalization.CultureInfo("tr-TR")) + v.Substring(1) : v;
+    }
+
+    // Yalnızca yazıyı çevirir: baştaki/sondaki işaretler (♪ # * ~ " vb.) çevirmene gitmez, olduğu gibi geri eklenir.
+    // Cümle sonu noktalaması (. , ! ? …) anlam için çevirmene gider.
+    static string CevirYazi(string s, string kaynak)
+    {
+        var m = Regex.Match(s, @"^([^\p{L}\p{N}¿¡'""]*)(.*?)([^\p{L}\p{N}.,!?…'""]*)$", RegexOptions.Singleline);
+        string bas = m.Groups[1].Value, yazi = m.Groups[2].Value, son = m.Groups[3].Value;
+        bas = Regex.Replace(bas, @"\s+", ""); son = Regex.Replace(son, @"\s+", "");
+        bool harfVar = false;
+        foreach (char c in yazi) if (char.IsLetter(c)) { harfVar = true; break; }
+        if (!harfVar) return s.Trim();
+        string c2 = Temizle(CevirCanli(yazi.Trim(), kaynak));
+        c2 = c2.Trim('♪', '♫', '#', '*', ' ');   // model işareti kendisi de eklemesin
+        return ((bas.Length > 0 ? bas + " " : "") + c2 + (son.Length > 0 ? " " + son : "")).Trim();
+    }
+    // Kaynakta olmayan baştaki konuşma çizgisini ("- ") atar (model bazen ekliyor)
+    static string Temizle(string c)
+    {
+        return Regex.Replace(c ?? "", @"^\s*[-–—]\s*", "").Trim();
+    }
+
+    static string IngilizceDuzelt(string m)
+    {
+        // "|" ya da "l" tek başına → "I" (I, I'm, I'll, I'd, I've)
+        m = Regex.Replace(m, @"(?<![\p{L}\p{N}'])[l|](?=(?:'(?:m|ll|d|ve|M|LL|D|VE))?(?:\s|$|[,.!?]))", "I");
+        int buyuk = 0, kucuk = 0;
+        foreach (char c in m) { if (char.IsUpper(c)) buyuk++; else if (char.IsLower(c)) kucuk++; }
+        if (buyuk >= 4 && buyuk > kucuk * 3)
+        {
+            // Türkçe ayarlı Windows'ta "I" → "ı" olmasın diye Invariant
+            var sb = new StringBuilder(m.ToLowerInvariant());
+            bool basta = true;
+            for (int i = 0; i < sb.Length; i++)
+            {
+                char c = sb[i];
+                if (char.IsLetter(c)) { if (basta) sb[i] = char.ToUpperInvariant(c); basta = false; }
+                else if (c == '.' || c == '!' || c == '?' || c == '-' || c == '–' || c == '—') basta = true;
+            }
+            m = Regex.Replace(sb.ToString(), @"(?<![\p{L}'])i(?=(?:'(?:m|ll|d|ve))?(?:\s|$|[,.!?]))", "I");
+        }
+        return m;
     }
 
     static string CevirInternet(string metin, string kaynak)
@@ -406,6 +617,15 @@ static class Servis
     {
         string dil = DilTahmin(metinler);
         if (dil != null && dil == Hedef) { SonDil = dil; return new Dictionary<string, string>(); }   // zaten hedef dilde
+        if (!EskiMotorlar)
+        {
+            if (Opus == null || !Opus.Destekler(dil, Hedef)) throw new NotSupportedException(DesteklenmiyorMesaji(dil));
+            var c = Opus.CevirToplu(metinler, dil, Hedef);
+            var sonuc = new Dictionary<string, string>();
+            for (int i = 0; i < metinler.Count; i++) sonuc[metinler[i]] = c[i];
+            SonDil = dil; SonServis = "OPUS-MT";
+            return sonuc;
+        }
         bool yerelOlur = Yerel != null && Yerel.Destekler(dil, Hedef);
         if (yerelOlur && YerelOnce)
         {
@@ -711,6 +931,28 @@ class EkranOkuyucu
     public readonly string Etiket, Kod;
     public Rectangle Kutu;      // son okunan altyazının resimdeki yeri
     public double Yukseklik;    // son okunan altyazının harf yüksekliği (piksel)
+    public int SatirSayisi;     // son okunan altyazının satır sayısı
+
+    // Maskeli resimde (yazı = siyah) r içindeki yazı piksellerinin sınırı
+    static Rectangle MurekkepSiniri(byte[] b, int w, int h, Rectangle r)
+    {
+        r.Intersect(new Rectangle(0, 0, w, h));
+        if (r.IsEmpty) return r;
+        int x0 = r.Right, x1 = r.Left - 1, y0 = r.Bottom, y1 = r.Top - 1;
+        for (int y = r.Top; y < r.Bottom; y++)
+        {
+            int i = (y * w + r.Left) * 4;
+            for (int x = r.Left; x < r.Right; x++, i += 4)
+                if (b[i] == 0)
+                {
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                    if (y < y0) y0 = y;
+                    if (y > y1) y1 = y;
+                }
+        }
+        return x1 < x0 ? r : Rectangle.FromLTRB(x0, y0, x1 + 1, y1 + 1);
+    }
     EkranOkuyucu(Windows.Media.Ocr.OcrEngine m, string etiket) { motor = m; Etiket = etiket; Kod = etiket.Substring(0, 2).ToLowerInvariant(); }
 
     // Yüklü OCR dilleri: etiket → görünen ad
@@ -761,53 +1003,124 @@ class EkranOkuyucu
     }
 
     // b: Maskele'den geçmiş resim
-    public string Oku(byte[] b, int w, int h)
+    // ortaX >= 0 ise (otomatik bulmada) ortası altyazının ortasından tol pikselden uzak satırlar atılır: bölgeye giren başka yazılar
+    // cekirdek: asıl bölge (resim ondan biraz büyük okunur). Çekirdekteki satırlar alınır; dışındakiler yalnızca alınan bir
+    // satıra bitişik ve hizalıysa (iki satırlık altyazının taşan satırı) eklenir. Boşsa resmin tamamı çekirdektir.
+    public string Oku(byte[] b, int w, int h, double ortaX = -1, double tol = 0, Rectangle cekirdek = default(Rectangle))
     {
         var dw = new Windows.Storage.Streams.DataWriter();
         dw.WriteBytes(b);
         var sb = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(dw.DetachBuffer(), Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h);
         var sonuc = motor.RecognizeAsync(sb).Bekle(2000);
         sb.Dispose();
+        Kutu = Rectangle.Empty;
         if (sonuc == null) return "";
-        var satirlar = new List<KeyValuePair<string, double>>();
-        double enBuyuk = 0;
+        if (cekirdek.IsEmpty) cekirdek = new Rectangle(0, 0, w, h);
+        var l = new List<Satir>();
         foreach (var s in sonuc.Lines)
         {
             string t = s.Text.Trim();
             int harf = 0, toplam = 0;
             foreach (char c in t) { if (char.IsLetter(c)) harf++; if (!char.IsWhiteSpace(c)) toplam++; }
             if (harf < 2 || harf < toplam * 0.5) continue;
-            double yuk = 0;
-            foreach (var k in s.Words) yuk = Math.Max(yuk, k.BoundingRect.Height);
-            satirlar.Add(new KeyValuePair<string, double>(t, yuk));
-            enBuyuk = Math.Max(enBuyuk, yuk);
-        }
-        // Kalan satırların resimdeki kapladığı alan (sade görünümde İngilizce yazının üstünü örtmek için)
-        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = 0, y1 = 0;
-        var sbm = new StringBuilder();
-        int si = 0;
-        foreach (var ln in sonuc.Lines)
-        {
-            if (si < satirlar.Count && ln.Text.Trim() == satirlar[si].Key)
+            double yuk = 0, x0 = double.MaxValue, y0 = double.MaxValue, x1 = 0, y1 = 0;
+            foreach (var k in s.Words)
             {
-                if (satirlar[si].Value >= enBuyuk * 0.6)
+                var br = k.BoundingRect;
+                yuk = Math.Max(yuk, br.Height);
+                x0 = Math.Min(x0, br.X); y0 = Math.Min(y0, br.Y); x1 = Math.Max(x1, br.X + br.Width); y1 = Math.Max(y1, br.Y + br.Height);
+            }
+            if (x1 <= x0) continue;
+            if (ortaX >= 0 && Math.Abs((x0 + x1) / 2 - ortaX) > Math.Max(tol, yuk * 1.5)) continue;
+            l.Add(new Satir { Metin = t, Kutu = RectangleF.FromLTRB((float)x0, (float)y0, (float)x1, (float)y1), Yuk = yuk });
+        }
+        // Çekirdekte (yüksekliğinin en az yarısı içeride) olan satırlar ve aralarındaki en büyük harf boyu
+        var ic = new bool[l.Count];
+        double enBuyuk = 0;
+        for (int i = 0; i < l.Count; i++)
+        {
+            var k = l[i].Kutu;
+            double ortak = Math.Min(k.Bottom, cekirdek.Bottom) - Math.Max(k.Top, cekirdek.Top);
+            ic[i] = ortak >= k.Height * 0.5 && k.Right > cekirdek.Left && k.Left < cekirdek.Right;
+            if (ic[i]) enBuyuk = Math.Max(enBuyuk, l[i].Yuk);
+        }
+        // Boy sınırı %45: yalnızca küçük harfli satır ("a new one") uzun/kuyruklu harfli satırın ~yarısı kadar görünür
+        var al = new bool[l.Count];
+        for (int i = 0; i < l.Count; i++) al[i] = ic[i] && l[i].Yuk >= enBuyuk * 0.45;
+        // Taşan satırlar: alınan bir satırın hemen üstünde/altında, onunla yatayda çakışan, benzer boyda
+        for (bool degisti = true; degisti; )
+        {
+            degisti = false;
+            for (int i = 0; i < l.Count; i++)
+            {
+                if (al[i] || l[i].Yuk < enBuyuk * 0.45 || l[i].Yuk > enBuyuk * 2.4) continue;
+                var k = l[i].Kutu;
+                for (int j = 0; j < l.Count; j++)
                 {
-                    if (sbm.Length > 0) sbm.Append(' ');
-                    sbm.Append(satirlar[si].Key);
-                    foreach (var k in ln.Words)
-                    {
-                        var br = k.BoundingRect;
-                        x0 = Math.Min(x0, br.X); y0 = Math.Min(y0, br.Y);
-                        x1 = Math.Max(x1, br.X + br.Width); y1 = Math.Max(y1, br.Y + br.Height);
-                    }
+                    if (!al[j]) continue;
+                    var a = l[j].Kutu;
+                    double bosluk = Math.Max(a.Top - k.Bottom, k.Top - a.Bottom);
+                    double ox = Math.Abs((a.Left + a.Right) / 2 - (k.Left + k.Right) / 2);
+                    bool cakisir = Math.Min(a.Right, k.Right) - Math.Max(a.Left, k.Left) > Math.Min(a.Width, k.Width) * 0.5 || ox < Math.Max(l[i].Yuk, l[j].Yuk) * 2;
+                    double boy = Math.Max(l[i].Yuk, l[j].Yuk);
+                    if (bosluk < boy * 0.9 && cakisir) { al[i] = true; degisti = true; break; }
                 }
-                si++;
             }
         }
-        Kutu = x1 > x0 ? Rectangle.FromLTRB((int)x0, (int)y0, (int)Math.Ceiling(x1), (int)Math.Ceiling(y1)) : Rectangle.Empty;
+        // Alınan satırlar yukarıdan aşağı
+        var secilen = new List<Satir>();
+        for (int i = 0; i < l.Count; i++) if (al[i]) secilen.Add(l[i]);
+        secilen.Sort((p, q) => p.Kutu.Top.CompareTo(q.Kutu.Top));
+        var sbm = new StringBuilder();
+        RectangleF kap = RectangleF.Empty;
+        foreach (var s in secilen)
+        {
+            if (sbm.Length > 0) sbm.Append(' ');
+            sbm.Append(s.Metin);
+            kap = kap.IsEmpty ? s.Kutu : RectangleF.Union(kap, s.Kutu);
+            enBuyuk = Math.Max(enBuyuk, s.Yuk);   // sade şeridin yazı boyu: alınan satırların en büyüğü
+        }
+        // Kalan satırların resimdeki kapladığı alan (sade görünümde İngilizce yazının üstünü örtmek için)
+        Kutu = kap.IsEmpty ? Rectangle.Empty : Rectangle.FromLTRB((int)kap.Left, (int)kap.Top, (int)Math.Ceiling(kap.Right), (int)Math.Ceiling(kap.Bottom));
+        // OCR kutusu yazıdan birkaç piksel büyük: maskedeki gerçek yazı piksellerine göre daralt (şerit altyazıya tam otursun)
+        if (!Kutu.IsEmpty) Kutu = MurekkepSiniri(b, w, h, Kutu);
+        SatirSayisi = secilen.Count;
         Yukseklik = enBuyuk;
         return Regex.Replace(sbm.ToString(), @"\s+", " ").Trim();
     }
+
+    // Otomatik bulma için: resimdeki tüm yazı satırları (Maskele'den geçmiş resim), konum ve harf yüksekliğiyle
+    public struct Satir { public string Metin; public RectangleF Kutu; public double Yuk; }
+    public List<Satir> Satirlar(byte[] b, int w, int h)
+    {
+        var l = new List<Satir>();
+        var dw = new Windows.Storage.Streams.DataWriter();
+        dw.WriteBytes(b);
+        var sb = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(dw.DetachBuffer(), Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h);
+        var sonuc = motor.RecognizeAsync(sb).Bekle(4000);
+        sb.Dispose();
+        if (sonuc == null) return l;
+        foreach (var s in sonuc.Lines)
+        {
+            string t = s.Text.Trim();
+            int harf = 0, toplam = 0;
+            foreach (char c in t) { if (char.IsLetter(c)) harf++; if (!char.IsWhiteSpace(c)) toplam++; }
+            if (harf < 3 || harf < toplam * 0.6) continue;
+            double x0 = double.MaxValue, y0 = double.MaxValue, x1 = 0, y1 = 0, yuk = 0;
+            foreach (var k in s.Words)
+            {
+                var br = k.BoundingRect;
+                x0 = Math.Min(x0, br.X); y0 = Math.Min(y0, br.Y);
+                x1 = Math.Max(x1, br.X + br.Width); y1 = Math.Max(y1, br.Y + br.Height);
+                yuk = Math.Max(yuk, br.Height);
+            }
+            if (x1 <= x0) continue;
+            l.Add(new Satir { Metin = t, Kutu = RectangleF.FromLTRB((float)x0, (float)y0, (float)x1, (float)y1), Yuk = yuk });
+        }
+        return l;
+    }
+
+    public static uint EnBuyukBoyut { get { try { return Windows.Media.Ocr.OcrEngine.MaxImageDimension; } catch { return 2600; } } }
 
     // 0..1 benzerlik (yalnızca harf/rakamlar, küçük harf): OCR'ın kare kare ufak farklarını aynı altyazı saymak için
     public static double Benzerlik(string a, string b)
@@ -833,6 +1146,115 @@ class EkranOkuyucu
         var sb = new StringBuilder();
         foreach (char c in s.ToLowerInvariant()) if (char.IsLetterOrDigit(c)) sb.Append(c);
         return sb.ToString();
+    }
+}
+
+// ---------- Altyazıyı otomatik bulma ----------
+// Ekranın tamamı ara ara okunur. Altyazının diğer yazılardan farkı: AYNI YERDE durur ama METNİ DEĞİŞİR,
+// ve ORTALANMIŞTIR (farklı uzunluktaki satırların ortası aynı, sol kenarı farklı).
+// - Menü, başlık, oynatıcı yazıları: yerinde durur ama metni değişmez → elenir
+// - Yorumlar, sohbet, liste gibi kayan/sola yaslı yazılar: ortası tutmaz → elenir
+// - Süre, saat: harf yok → zaten okunmaz
+// Bir yerde en az 3 farklı (ya da altta ve çok belirgin ortalıysa 2) altyazı görülünce orası altyazı bölgesi olur.
+class AltyaziBulucu
+{
+    class Iz
+    {
+        public double Ox, Alt, Yuk;              // yatay orta, alt kenar, harf yüksekliği (ekran pikseli)
+        public float SolMin = float.MaxValue, SolMax = float.MinValue;
+        public RectangleF Kapsam;
+        public readonly List<string> Metinler = new List<string>();
+        public string Son = "";
+        public int SonGorulme;
+    }
+    readonly List<Iz> izler = new List<Iz>();
+    public Rectangle Ekran;
+    public byte[] TB, TIz, TIz2;    // tarama tamponları (her seferinde yeniden ayrılmasın)
+    public double OrtaX, OrtaTol;   // bulunan altyazının yatay ortası (ekran) ve izin verilen sapma
+
+    public void Sifirla() { izler.Clear(); }
+
+    struct Blok { public string Metin; public RectangleF Kutu; public double Yuk; }
+
+    // satirlar: ekran koordinatında. Dönen: altyazı bölgesi bulunduysa o bölge, yoksa Rectangle.Empty
+    public Rectangle Ekle(List<EkranOkuyucu.Satir> satirlar, int simdi, out string aciklama)
+    {
+        aciklama = null;
+        double enKucuk = Math.Max(12, Ekran.Height * 0.012);   // arayüz yazıları altyazıdan küçük olur
+        // 1) Üst üste, ortaları hizalı, boyları benzer satırları tek blokta topla (iki satırlık altyazı)
+        var l = new List<EkranOkuyucu.Satir>();
+        foreach (var s in satirlar) if (s.Yuk >= enKucuk && s.Kutu.Width < Ekran.Width * 0.95f) l.Add(s);
+        l.Sort((a, b) => a.Kutu.Top.CompareTo(b.Kutu.Top));
+        var bloklar = new List<Blok>();
+        var kullanildi = new bool[l.Count];
+        for (int i = 0; i < l.Count; i++)
+        {
+            if (kullanildi[i]) continue;
+            kullanildi[i] = true;
+            var k = l[i].Kutu; double yuk = l[i].Yuk; string m = l[i].Metin;
+            for (int j = i + 1; j < l.Count; j++)
+            {
+                if (kullanildi[j]) continue;
+                var s = l[j];
+                double ox1 = k.Left + k.Width / 2, ox2 = s.Kutu.Left + s.Kutu.Width / 2;
+                bool hizali = Math.Abs(ox1 - ox2) < Math.Max(yuk * 2, Ekran.Width * 0.03);
+                bool yakin = s.Kutu.Top - k.Bottom < Math.Max(yuk, s.Yuk) * 0.9 && s.Kutu.Top > k.Top;
+                bool benzer = s.Yuk > yuk * 0.45 && s.Yuk < yuk * 2.2;   // yalnızca küçük harfli satır daha alçak görünür
+                if (hizali && yakin && benzer) { kullanildi[j] = true; k = RectangleF.Union(k, s.Kutu); yuk = Math.Max(yuk, s.Yuk); m += " " + s.Metin; }
+            }
+            bloklar.Add(new Blok { Metin = m, Kutu = k, Yuk = yuk });
+        }
+
+        // 2) Blokları önceki taramalardaki izlerle eşle (alt kenar ve yatay orta aynı yerde mi)
+        foreach (var b in bloklar)
+        {
+            double ox = b.Kutu.Left + b.Kutu.Width / 2, alt = b.Kutu.Bottom;
+            Iz iz = null;
+            foreach (var z in izler)
+                if (Math.Abs(z.Ox - ox) < Math.Max(Ekran.Width * 0.03, z.Yuk * 1.5) && Math.Abs(z.Alt - alt) < z.Yuk * 1.2 &&
+                    b.Yuk > z.Yuk * 0.7 && b.Yuk < z.Yuk * 1.4) { iz = z; break; }
+            if (iz == null) { iz = new Iz { Ox = ox, Alt = alt, Yuk = b.Yuk, Kapsam = b.Kutu }; izler.Add(iz); }
+            else
+            {
+                iz.Ox = iz.Ox * 0.7 + ox * 0.3; iz.Alt = iz.Alt * 0.7 + alt * 0.3; iz.Yuk = iz.Yuk * 0.7 + b.Yuk * 0.3;
+                iz.Kapsam = RectangleF.Union(iz.Kapsam, b.Kutu);
+            }
+            iz.SonGorulme = simdi;
+            iz.SolMin = Math.Min(iz.SolMin, b.Kutu.Left); iz.SolMax = Math.Max(iz.SolMax, b.Kutu.Left);
+            if (EkranOkuyucu.Benzerlik(b.Metin, iz.Son) < 0.75)
+            {
+                bool yeni = true;
+                foreach (var e in iz.Metinler) if (EkranOkuyucu.Benzerlik(e, b.Metin) >= 0.75) { yeni = false; break; }
+                if (yeni) { iz.Metinler.Add(b.Metin); if (iz.Metinler.Count > 20) iz.Metinler.RemoveAt(0); }
+            }
+            iz.Son = b.Metin;
+        }
+        izler.RemoveAll(z => simdi - z.SonGorulme > 90000);
+
+        // 3) Altyazı olabilecek en iyi iz
+        Iz enIyi = null;
+        foreach (var z in izler)
+        {
+            int n = z.Metinler.Count;
+            double solFark = z.SolMax - z.SolMin;
+            bool altta = z.Alt > Ekran.Top + Ekran.Height * 0.55;
+            bool olur = (n >= 3 && solFark >= z.Yuk * 2) || (n >= 2 && altta && solFark >= z.Yuk * 3);
+            if (olur && (enIyi == null || n > enIyi.Metinler.Count)) enIyi = z;
+        }
+        if (enIyi == null) return Rectangle.Empty;
+        aciklama = enIyi.Metinler.Count + " farklı altyazı: \"" + string.Join("\" / \"", enIyi.Metinler.ToArray()) + "\"";
+        return Bolge(enIyi);
+    }
+
+    // İzden okunacak bölge: altyazının ortasına göre geniş, yukarı doğru 3 satıra kadar yer (altyazı alttan büyür)
+    Rectangle Bolge(Iz z)
+    {
+        OrtaX = z.Ox; OrtaTol = Math.Max(Ekran.Width * 0.03, z.Yuk * 1.5);
+        double yarim = Math.Max(Math.Max(z.Kapsam.Width * 0.75, z.Yuk * 16), Ekran.Width * 0.22);
+        double sol = Math.Max(Ekran.Left, z.Ox - yarim), sag = Math.Min(Ekran.Right, z.Ox + yarim);
+        double ust = Math.Max(Ekran.Top, Math.Min(z.Kapsam.Top, z.Alt - z.Yuk * 4.2) - z.Yuk * 0.4);
+        double alt = Math.Min(Ekran.Bottom, z.Alt + z.Yuk * 0.8);
+        return Rectangle.FromLTRB((int)sol, (int)ust, (int)Math.Ceiling(sag), (int)Math.Ceiling(alt));
     }
 }
 
@@ -907,17 +1329,24 @@ class Pencere : Form
     int cNo, cSurum; string cMetin, cDil; bool cVar, cAra;
     readonly AutoResetEvent ceviriOlay = new AutoResetEvent(false);
     int sonIstek;   // son çeviri isteğinin zamanı (TickCount)
+    string bOnceki, bOncekiCeviri; int bOncekiZaman;   // bağlam: son çevrilen altyazı (bölünmüş cümleler için)
     readonly Dictionary<string, string> ceviriOnbellek = new Dictionary<string, string>();
 
     // Altyazı modu (ekrandaki altyazıyı okuyup çevirir)
     volatile bool altyaziMi;
     Rectangle bolge;            // ekran koordinatı
     volatile bool bolgeVar;     // kullanıcı bölge seçti mi
+    // Otomatik bulma (settings.ini: AltyaziOtomatik): ekran taranır, altyazının yeri kendiliğinden bulunur
+    volatile bool otomatik, otoKilit, otoSifirla;
+    Rectangle otoBolge;         // otomatik bulunan bölge (ekran koordinatı)
+    readonly AltyaziBulucu bulucu = new AltyaziBulucu();
+    bool BolgeHazir { get { return bolgeVar || otomatik; } }
     volatile string altyaziDili; // OCR dil etiketi (ör. en-US)
     int ocrMs;                  // son okuma süresi (başlıkta gösterilir)
     bool nKayboldu = true;      // ekranda şu an altyazı yok
     Rectangle nKutu;            // son altyazının ekrandaki yeri
     double nYuk;                // son altyazının harf yüksekliği
+    int nSatir;                 // son altyazının satır sayısı
 
     // Sade altyazı: pencere gizlenir, altyazının üstünde yalnızca çeviri görünür
     bool sade;
@@ -987,7 +1416,11 @@ class Pencere : Form
         if (hi >= 0 && hi + 1 < args.Length) Servis.Hedef = args[hi + 1];
         int mi = Array.IndexOf(args, "--motor");
         if (mi >= 0 && mi + 1 < args.Length) Servis.YerelOnce = args[mi + 1] != "internet";
-        Servis.Yerel = new YerelCeviri(klasor);
+        if (Servis.EskiMotorlar) Servis.Yerel = new YerelCeviri(klasor);
+        Servis.Opus = new OpusCeviri(klasor);
+        // Model büyük (~530 MB): açılışta arka planda yüklenir, ilk çeviri beklemesin
+        if (Servis.Opus.Var && Servis.Hedef == "tr")
+            new Thread(() => Servis.Opus.Isit("en", "tr")) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
         bool modArg = Array.IndexOf(args, "--mod") >= 0;
         if (!modArg) mod = Ayarlar.Metin("Mod", "sarki");
         if (mod != "altyazi") mod = "sarki";   // eski "normal" ayarı şarkı moduna döner
@@ -1001,7 +1434,10 @@ class Pencere : Form
         int bx, by, bw, bh;
         if (bp.Length == 4 && int.TryParse(bp[0], out bx) && int.TryParse(bp[1], out by) && int.TryParse(bp[2], out bw) && int.TryParse(bp[3], out bh) && bw >= 60 && bh >= 20)
             { bolge = new Rectangle(bx, by, bw, bh); bolgeVar = true; }
-        if (altyaziMi && !bolgeVar && onizlemeDosya == null) Shown += (s, e) => BeginInvoke((Action)BolgeSec);
+        otomatik = Ayarlar.Evet("AltyaziOtomatik", !bolgeVar);   // bölge hiç seçilmemişse varsayılan: otomatik
+        if (ab >= 0) otomatik = false;
+        if (Array.IndexOf(args, "--oto") >= 0) otomatik = true;
+        if (altyaziMi && !BolgeHazir && onizlemeDosya == null) Shown += (s, e) => BeginInvoke((Action)BolgeSec);
         altyaziDili = Ayarlar.Metin("AltyaziDili", "");
         if (altyaziDili.Length == 0)
         {
@@ -1047,7 +1483,7 @@ class Pencere : Form
         t.Start();
         new Thread(CeviriDongusu) { IsBackground = true }.Start();
         new Thread(AltyaziDongusu) { IsBackground = true }.Start();
-        if (Array.IndexOf(args, "--sade") >= 0 && altyaziMi && bolgeVar) Shown += (s, e) => BeginInvoke((Action)(() => SadeDegis(true)));
+        if (Array.IndexOf(args, "--sade") >= 0 && altyaziMi && BolgeHazir) Shown += (s, e) => BeginInvoke((Action)(() => SadeDegis(true)));
         if (hakkindaResim != null) Shown += (s, e) => BeginInvoke((Action)(() => { HakkindaGoster(hakkindaResim); Close(); }));
         if (hataDene) Shown += (s, e) => BeginInvoke((Action)(() => { throw new InvalidOperationException("Deneme hatası (--hata-dene)"); }));
 
@@ -1069,7 +1505,7 @@ class Pencere : Form
     // Menüler mod'a göre sadeleşir: yalnızca o anki moda ait ayarlar görünür.
     ToolStripMenuItem[] HedefOgeleri()
     {
-        var hedefler = Servis.Yerel.Diller();
+        var hedefler = Servis.Yerel != null ? Servis.Yerel.Diller() : Servis.Opus.Diller();
         foreach (var k0 in new[] { "tr", "en" }) if (!hedefler.Contains(k0)) hedefler.Add(k0);
         var l = new List<ToolStripMenuItem>();
         foreach (var k0 in hedefler)
@@ -1128,6 +1564,8 @@ class Pencere : Form
         // Altyazı moduna özel
         var bolgeSec = new ToolStripMenuItem(Program.L("Altyazı bölgesini seç…", "Select subtitle area…"));
         bolgeSec.Click += (s, e) => BolgeSec();
+        var otoOge = new ToolStripMenuItem(Program.L("Altyazıyı otomatik bul  (bölge seçmeden)", "Find subtitles automatically  (no area needed)"));
+        otoOge.Click += (s, e) => OtoDegis(!otomatik);
         var sadeOge = new ToolStripMenuItem(Program.L("Sade altyazı  (yalnızca çeviri, arayüz yok)", "Clean subtitles  (translation only, no window)"));
         sadeOge.Click += (s, e) => SadeDegis(true);
         var ocrMenu = new ToolStripMenuItem(Program.L("Altyazının dili", "Subtitle language"));
@@ -1179,10 +1617,19 @@ class Pencere : Form
         motorMenu.DropDownItems.AddRange(new ToolStripItem[] { mYerel, mInternet });
         motorMenu.DropDownOpening += (s, e) =>
         {
+            if (Servis.Yerel == null) return;   // eski motorlar pasif
             mYerel.Checked = Servis.YerelOnce; mInternet.Checked = !Servis.YerelOnce;
             mYerel.Enabled = Servis.Yerel.Var;
             if (!Servis.Yerel.Var) mYerel.Text = Program.L("Bilgisayarda (model bulunamadı: translation klasörü)", "On this computer (no model found in the translation folder)");
         };
+        if (!Servis.EskiMotorlar)
+        {
+            // Şimdilik tek motor: OPUS-MT (eski motorlar pasif)
+            motorMenu.DropDownItems.Clear();
+            motorMenu.DropDownItems.Add(new ToolStripMenuItem(Servis.Opus.Var
+                ? Program.L("OPUS-MT — bilgisayarda, internetsiz", "OPUS-MT — on this computer, offline")
+                : Program.L("OPUS-MT — model bulunamadı (translation\\opus)", "OPUS-MT — model not found (translation\\opus)")) { Checked = Servis.Opus.Var, Enabled = false });
+        }
 
         // Görünüm: tema, yazı tipi, yazı boyutu
         var tema = new ToolStripMenuItem(Program.L("Tema", "Theme"));
@@ -1286,14 +1733,15 @@ class Pencere : Form
 
         menu.Items.AddRange(new ToolStripItem[] {
             mSarki, mAltyazi, new ToolStripSeparator(),
-            sadeOge, bolgeSec, ocrMenu, senk, yenile, new ToolStripSeparator(),
+            sadeOge, otoOge, bolgeSec, ocrMenu, senk, yenile, new ToolStripSeparator(),
             hedefMenu, motorMenu, new ToolStripSeparator(),
             tema, yaziTip, yazi, saydam, ustte, arayuz, new ToolStripSeparator(),
             hakkinda, cik });
         menu.Opening += (s, e) =>
         {
             mSarki.Checked = !altyaziMi; mAltyazi.Checked = altyaziMi;
-            sadeOge.Visible = bolgeSec.Visible = ocrMenu.Visible = altyaziMi;
+            sadeOge.Visible = otoOge.Visible = bolgeSec.Visible = ocrMenu.Visible = altyaziMi;
+            otoOge.Checked = otomatik;
             senk.Visible = yenile.Visible = !altyaziMi;
             ustte.Checked = TopMost;
         };
@@ -1325,13 +1773,11 @@ class Pencere : Form
             Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle,
             BackColor = Tema.Su.Sec, ForeColor = Tema.Su.Orj, Bounds = new Rectangle(16, 92, 438, 176),
             Text = Program.L("Kullanılan parçalar ve lisansları:", "Third-party components and licenses:") + "\r\n\r\n"
-                + "• translateLocally — MIT\r\n  Copyright (c) 2021 Nikolay Bogoychev, University of Edinburgh\r\n  https://github.com/XapaJIaMnu/translateLocally\r\n"
-                + Program.L("  (içinde Qt — LGPL-3.0 — ve Marian / Bergamot bileşenleri var)", "  (includes Qt — LGPL-3.0 — and Marian / Bergamot components)") + "\r\n\r\n"
-                + Program.L("• Firefox çeviri modelleri (Mozilla) — MPL-2.0\r\n", "• Firefox translation models (Mozilla) — MPL-2.0\r\n")
-                + "  https://github.com/mozilla/firefox-translations-models\r\n  https://mozilla.org/MPL/2.0/\r\n\r\n"
+                + Program.L("• Çeviri modeli: OPUS-MT tc-big en→tr (Helsinki Üniversitesi) — CC-BY-4.0\r\n", "• Translation model: OPUS-MT tc-big en→tr (University of Helsinki) — CC-BY-4.0\r\n")
+                + "  https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-tr\r\n  https://creativecommons.org/licenses/by/4.0/\r\n\r\n"
+                + "• ONNX Runtime (Microsoft) — MIT\r\n  https://github.com/microsoft/onnxruntime\r\n\r\n"
                 + Program.L("• Şarkı sözleri: LRCLIB (lrclib.net)\r\n", "• Song lyrics: LRCLIB (lrclib.net)\r\n")
-                + Program.L("• Ekran okuma: Windows OCR\r\n", "• Screen reading: Windows OCR\r\n")
-                + Program.L("• İnternet çevirisi (yedek): Google Translate, MyMemory\r\n\r\n", "• Online translation (fallback): Google Translate, MyMemory\r\n\r\n")
+                + Program.L("• Ekran okuma: Windows OCR\r\n\r\n", "• Screen reading: Windows OCR\r\n\r\n")
                 + Program.L("Tam metinler: program klasöründeki THIRD-PARTY-NOTICES.txt", "Full texts: THIRD-PARTY-NOTICES.txt in the program folder") + "\r\n\r\n"
                 + Program.L("Ayarlar klasörü: ", "Settings folder: ") + Program.VeriKlasoru
         };
@@ -1391,6 +1837,7 @@ class Pencere : Form
         foreach (var f in fontlar.Values) f.Dispose();
         fontlar.Clear();
         if (sadeAile != null) { sadeAile.Dispose(); sadeAile = null; }
+        sadeEm = 0;   // yeni yazı tipinin ölçüsüyle yeniden hesaplansın
         sadeImza = "\u0002"; gosterilen = ""; Invalidate();
         if (sade) SadeGuncelle();
     }
@@ -1419,6 +1866,7 @@ class Pencere : Form
     {
         var l = new List<ToolStripItem>();
         foreach (var b in new[] { new object[] { Program.L("Orijinal altyazıyla aynı", "Same as the original subtitles"), 100 }, new object[] { Program.L("%85  (biraz küçük)", "85%  (a bit smaller)"), 85 },
+                                  new object[] { Program.L("%70  (küçük)", "70%  (small)"), 70 },
                                   new object[] { Program.L("%115", "115%"), 115 }, new object[] { Program.L("%130", "130%"), 130 }, new object[] { Program.L("%150  (çok büyük)", "150%  (very large)"), 150 } })
         {
             int v = (int)b[1];
@@ -1457,7 +1905,17 @@ class Pencere : Form
         EkrandanGizle(altyaziMi);
         if (onizlemeDosya == null) { Ayarlar.Yaz("Mod", m); Ayarlar.Kaydet(); }
         gosterilen = ""; Guncelle(); Invalidate();
-        if (altyaziMi && !bolgeVar && onizlemeDosya == null) BeginInvoke((Action)BolgeSec);
+        if (altyaziMi && !BolgeHazir && onizlemeDosya == null) BeginInvoke((Action)BolgeSec);
+    }
+
+    void OtoDegis(bool ac)
+    {
+        otomatik = ac; otoKilit = false; otoSifirla = true;
+        Ayarlar.Yaz("AltyaziOtomatik", ac ? "1" : "0"); Ayarlar.Kaydet();
+        lock (kilit) { nOrj = ""; nTr = ""; nNo = -1; nKayboldu = true; nDurum = ac ? Program.L("Altyazı aranıyor…", "Looking for subtitles…") : Program.L("Altyazı bekleniyor…", "Waiting for subtitles…"); }
+        if (!altyaziMi) ModDegis("altyazi");
+        else if (!BolgeHazir) BeginInvoke((Action)BolgeSec);
+        gosterilen = ""; Guncelle(); Invalidate();
     }
 
     // Altyazı modunda pencere kendi okuduğu ekran görüntüsünde görünmesin (altyazının üstünde durabilir)
@@ -1495,12 +1953,14 @@ class Pencere : Form
         {
             if (f.ShowDialog() != DialogResult.OK)
             {
-                if (!bolgeVar) NDurum(Program.L("Altyazı bölgesi seçilmedi. Seçmek için üstteki Bölge seç düğmesine bas", "No subtitle area selected. Press Select area at the top to choose one"));
+                if (!BolgeHazir) NDurum(Program.L("Altyazı bölgesi seçilmedi. Seçmek için üstteki Bölge seç düğmesine bas", "No subtitle area selected. Press Select area at the top to choose one"));
                 return;
             }
             var r = f.Sonuc;
             lock (kilit) bolge = r;
             bolgeVar = true;
+            otomatik = false; otoKilit = false;   // elle seçilen bölge otomatik bulmayı kapatır
+            Ayarlar.Yaz("AltyaziOtomatik", "0");
             Ayarlar.Yaz("AltyaziBolge", r.X + "," + r.Y + "," + r.Width + "," + r.Height); Ayarlar.Kaydet();
         }
         if (!altyaziMi) ModDegis("altyazi");
@@ -1513,10 +1973,18 @@ class Pencere : Form
         Bitmap bmp = null;
         byte[] oncekiIz = null, iz = null, maske = null;
         string gosterilenM = "", adayM = ""; int no = 100000, bosSayac = 0;
+        int sonYazi = 0, sonTarama = 0;
+        int stKare = 0, stOcr = 0, stKopya = 0, stOcrMs = 0, stBas = Environment.TickCount;   // kayıt için istatistik
         while (!kapaniyor)
         {
-            if (!altyaziMi || !bolgeVar) { oncekiIz = null; Thread.Sleep(300); continue; }
+            if (!altyaziMi || !BolgeHazir) { oncekiIz = null; Thread.Sleep(300); continue; }
             int t0 = Environment.TickCount;
+            if (Kayit.Dosya != null && t0 - stBas >= 10000)
+            {
+                Kayit.Yaz("istatistik (" + (t0 - stBas) / 1000 + " sn): " + stKare + " kare, " + stOcr + " OCR, kopyalama toplam " + stKopya + " ms, OCR toplam " + stOcrMs + " ms");
+                stKare = stOcr = stKopya = stOcrMs = 0; stBas = t0;
+            }
+            stKare++;
             try
             {
                 string dil = altyaziDili;
@@ -1526,14 +1994,45 @@ class Pencere : Form
                     if (ocr == null) { NDurum(Program.L("Bu dil için yazı tanıma yüklü değil (⚙ Ayarlar → Altyazının dili)", "Text recognition for this language isn't installed (⚙ Settings → Subtitle language)")); Thread.Sleep(2000); continue; }
                     oncekiIz = null;
                 }
-                Rectangle r; lock (kilit) r = bolge;
+                if (otomatik)
+                {
+                    if (otoSifirla) { otoSifirla = false; bulucu.Sifirla(); bulucu.Ekran = Rectangle.Empty; bulucu.TIz = null; otoKilit = false; }
+                    int simdi = Environment.TickCount;
+                    // Bulunmadıysa sürekli ara; bulunduysa uzun süre altyazı gelmezse (video değişmiş olabilir) arada bir yeniden ara
+                    if (!otoKilit || (simdi - sonYazi > 20000 && simdi - sonTarama > 2000))
+                    {
+                        sonTarama = simdi;
+                        Rectangle once; lock (kilit) once = otoBolge;
+                        bool kilitliydi = otoKilit;
+                        Rectangle yeni = OtoTara(ocr);
+                        if (!yeni.IsEmpty)
+                        {
+                            lock (kilit) otoBolge = yeni;
+                            otoKilit = true; sonYazi = simdi; oncekiIz = null;
+                            if (!kilitliydi || !yeni.IntersectsWith(once)) Kayit.Yaz("altyazı bölgesi bulundu: " + yeni);
+                        }
+                        if (!otoKilit)
+                        {
+                            if (no == 100000) NDurum(Program.L("Altyazı aranıyor…", "Looking for subtitles…"));
+                            Thread.Sleep(Math.Max(100, 450 - (Environment.TickCount - t0)));
+                            continue;
+                        }
+                    }
+                }
+                Rectangle r; lock (kilit) r = otomatik ? otoBolge : bolge;
+                // Elle seçilen bölge biraz büyük okunur: altyazı iki satıra çıkınca taşan satır da yakalansın
+                // (dışarıdaki satırlar yalnızca bölgedeki altyazıya bitişikse alınır, bkz. EkranOkuyucu.Oku)
+                Rectangle cek = Rectangle.Empty;
+                if (!otomatik) r = Genislet(r, Screen.FromRectangle(r).Bounds, out cek);
                 if (bmp == null || bmp.Width != r.Width || bmp.Height != r.Height)
                 {
                     if (bmp != null) bmp.Dispose();
                     bmp = new Bitmap(r.Width, r.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
                 }
+                int k0 = Environment.TickCount;
                 EkranKopyala(bmp, r);
                 EkranOkuyucu.Kopyala(bmp, ref maske);
+                stKopya += Environment.TickCount - k0;
 
                 // OCR'ın göreceği resim (altyazı renkli pikseller) değişmediyse tekrar okumaya gerek yok.
                 // Videonun kendisi oynasa da altyazı aynıysa bu resim aynı kalır → OCR çoğu karede atlanır.
@@ -1545,21 +2044,22 @@ class Pencere : Form
                 {
                     int o0 = Environment.TickCount;
                     EkranOkuyucu.Maskele(maske);
-                    string m = ocr.Oku(maske, bmp.Width, bmp.Height);
+                    string m = otomatik ? ocr.Oku(maske, bmp.Width, bmp.Height, bulucu.OrtaX - r.X, bulucu.OrtaTol) : ocr.Oku(maske, bmp.Width, bmp.Height, -1, 0, cek);
                     ocrMs = Environment.TickCount - o0;
+                    stOcr++; stOcrMs += ocrMs;
                     if (m.Length == 0)
                     {
                         if (++bosSayac == 2) { adayM = ""; lock (kilit) nKayboldu = true; Kayit.Yaz("altyazı kayboldu"); }
                     }
                     else
                     {
-                        bosSayac = 0;
+                        bosSayac = 0; sonYazi = Environment.TickCount;
                         var k = ocr.Kutu;
                         lock (kilit)
                         {
                             nKayboldu = false;
                             nKutu = k.IsEmpty ? Rectangle.Empty : new Rectangle(r.X + k.X, r.Y + k.Y, k.Width, k.Height);
-                            nYuk = ocr.Yukseklik;
+                            nYuk = ocr.Yukseklik; nSatir = ocr.SatirSayisi;
                         }
                         double b = EkranOkuyucu.Benzerlik(m, gosterilenM);
                         if (b < 0.8)
@@ -1595,6 +2095,71 @@ class Pencere : Form
             int gecen = Environment.TickCount - t0;
             Thread.Sleep(Math.Max(40, 180 - gecen));
         }
+    }
+
+    // Elle seçilen bölgeyi yukarı/aşağı genişletir; cek: asıl bölgenin genişletilmiş resimdeki yeri
+    public static Rectangle Genislet(Rectangle r, Rectangle ekr, out Rectangle cek)
+    {
+        int yukari = Math.Max(r.Height * 6 / 5, 60), asagi = Math.Max(r.Height * 4 / 5, 40);
+        var gr = Rectangle.FromLTRB(r.Left, Math.Max(ekr.Top, r.Top - yukari), r.Right, Math.Min(ekr.Bottom, r.Bottom + asagi));
+        cek = new Rectangle(r.X - gr.X, r.Y - gr.Y, r.Width, r.Height);
+        return gr;
+    }
+
+    // ---------- Otomatik bulma: videonun olduğu ekranın tamamını okur ----------
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    Bitmap taramaBmp;
+
+    Rectangle OtoTara(EkranOkuyucu ocr)
+    {
+        Rectangle ekr;
+        try { var fw = GetForegroundWindow(); ekr = (fw != IntPtr.Zero ? Screen.FromHandle(fw) : Screen.PrimaryScreen).Bounds; }
+        catch { ekr = Screen.PrimaryScreen.Bounds; }
+        if (taramaBmp == null || taramaBmp.Width != ekr.Width || taramaBmp.Height != ekr.Height)
+        {
+            if (taramaBmp != null) taramaBmp.Dispose();
+            taramaBmp = new Bitmap(ekr.Width, ekr.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        }
+        EkranKopyala(taramaBmp, ekr);
+        return OtoTaraResim(bulucu, ocr, taramaBmp, ekr);
+    }
+
+    // Ekran resmini okuyup bulucuya verir. ekr: resmin ekrandaki yeri. Bölge bulunursa onu, yoksa Empty döndürür.
+    public static Rectangle OtoTaraResim(AltyaziBulucu bulucu, EkranOkuyucu ocr, Bitmap ekranResmi, Rectangle ekr)
+    {
+        if (bulucu.Ekran != ekr) { bulucu.Sifirla(); bulucu.Ekran = ekr; bulucu.TIz = null; }
+        // Yazı tanıma büyük resim kabul etmez (≈2600 px): 4K gibi ekranlarda yarıya küçült
+        int olcek = Math.Max(1, (int)Math.Ceiling(Math.Max(ekr.Width, ekr.Height) / (double)EkranOkuyucu.EnBuyukBoyut));
+        Bitmap resim = ekranResmi;
+        if (olcek > 1)
+        {
+            resim = new Bitmap(ekr.Width / olcek, ekr.Height / olcek, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(resim)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(ekranResmi, 0, 0, resim.Width, resim.Height); }
+        }
+        try
+        {
+            EkranOkuyucu.Kopyala(resim, ref bulucu.TB);
+            Iz(bulucu.TB, resim.Width, resim.Height, ref bulucu.TIz2);
+            bool ayni = bulucu.TIz != null && IzFarki(bulucu.TIz2, bulucu.TIz) < 0.0005;
+            var tmp = bulucu.TIz; bulucu.TIz = bulucu.TIz2; bulucu.TIz2 = tmp;
+            if (ayni) return Rectangle.Empty;   // yazılar değişmedi: yeni bilgi yok
+            EkranOkuyucu.Maskele(bulucu.TB);
+            int o0 = Environment.TickCount;
+            var satirlar = ocr.Satirlar(bulucu.TB, resim.Width, resim.Height);
+            int ms = Environment.TickCount - o0;
+            for (int i = 0; i < satirlar.Count; i++)
+            {
+                var s = satirlar[i]; var k = s.Kutu;
+                s.Kutu = new RectangleF(ekr.X + k.X * olcek, ekr.Y + k.Y * olcek, k.Width * olcek, k.Height * olcek);
+                s.Yuk *= olcek;
+                satirlar[i] = s;
+            }
+            string acik;
+            var r = bulucu.Ekle(satirlar, Environment.TickCount, out acik);
+            Kayit.Yaz("tarama (" + ms + " ms, " + satirlar.Count + " satır)" + (r.IsEmpty ? "" : " → bölge " + r + ", " + acik));
+            return r;
+        }
+        finally { if (resim != ekranResmi) resim.Dispose(); }
     }
 
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
@@ -1671,7 +2236,7 @@ class Pencere : Form
                     if (!cVar) break;
                     // Ara sonuçlar en fazla 2,5 sn'de bir çevrilir (servis isteği sınırlamasın diye); kesin metin hemen çevrilir.
                     // İnternet servislerine aralıklı gidilir (engellemesinler diye); bilgisayardaki modelde bekleme yok
-                    bool yerel = Servis.YerelOnce && Servis.Yerel != null && Servis.Yerel.Destekler(cDil, Servis.Hedef);
+                    bool yerel = !Servis.EskiMotorlar || (Servis.YerelOnce && Servis.Yerel != null && Servis.Yerel.Destekler(cDil, Servis.Hedef));
                     if (yerel) { }
                     else if (cAra && sonIstek != 0 && Environment.TickCount - sonIstek < 2500) bekle = 2500 - (Environment.TickCount - sonIstek);
                     // Kesin metinler de en fazla 0,7 sn'de bir (hızla değişen yazılar servisi engellemeye itmesin; arada gelen eskiler atlanır)
@@ -1689,14 +2254,25 @@ class Pencere : Form
                     if (c == null)
                     {
                         sonIstek = Environment.TickCount; if (sonIstek == 0) sonIstek = 1;
-                        c = Servis.CevirCanli(metin, dil);
-                        lock (ceviriOnbellek) { if (ceviriOnbellek.Count > 500) ceviriOnbellek.Clear(); ceviriOnbellek[metin] = c; }
+                        // Bağlam: önceki altyazı son 8 sn içinde çevrildiyse ve farklıysa
+                        bool bagli = !ara && bOnceki != null && bOnceki != metin && Environment.TickCount - bOncekiZaman < 8000;
+                        bool bagliOldu = false;
+                        if (bagli)
+                        {
+                            c = Servis.CevirAltyazi(metin, dil, bOnceki, bOncekiCeviri);
+                            bagliOldu = Servis.SonServis.Contains("(");
+                        }
+                        else c = Servis.CevirAltyazi(metin, dil);
+                        // bağlama göre çevrilen sonuç önbelleğe alınmaz (başka yerde aynı yazı tek başına gelebilir)
+                        if (!bagliOldu) lock (ceviriOnbellek) { if (ceviriOnbellek.Count > 500) ceviriOnbellek.Clear(); ceviriOnbellek[metin] = c; }
                     }
+                    if (!ara) { bOnceki = metin; bOncekiCeviri = c; bOncekiZaman = Environment.TickCount; }
                 }
                 catch (Exception ex)
                 {
                     Kayit.Yaz("çeviri hatası: " + ex.Message);
-                    string neden = ex.Message.StartsWith("Google") ? ex.Message
+                    string neden = ex is NotSupportedException ? ex.Message
+                        : ex.Message.StartsWith("Google") ? ex.Message
                         : ex is WebException && ((WebException)ex).Status == WebExceptionStatus.NameResolutionFailure ? Program.L("İnternete ulaşılamıyor", "Can't reach the internet")
                         : Program.L("Çeviri servisi şu an yanıt vermiyor", "The translation service isn't responding right now");
                     lock (kilit) if (no == nNo && nTr == "…") nTr = "(" + neden + ")";
@@ -1809,6 +2385,7 @@ class Pencere : Form
                 }
                 lock (kilit) if (nesil == benim) { sozler = s; durum = ""; }
             }
+            catch (NotSupportedException e) { lock (kilit) if (nesil == benim) durum = e.Message; }
             catch (WebException) { lock (kilit) if (nesil == benim) durum = sozler != null ? Program.L("Çeviri yapılamadı (internet?)", "Translation failed (internet?)") : Program.L("Sözler indirilemedi (internet?)", "Couldn't download the lyrics (internet?)"); }
             catch (Exception) { lock (kilit) if (nesil == benim) durum = Program.L("Bir hata oldu", "Something went wrong"); }
         }) { IsBackground = true };
@@ -1841,6 +2418,7 @@ class Pencere : Form
 
     void Guncelle()
     {
+        if (IsDisposed || Disposing) return;   // kapanırken zamanlayıcı son kez tetiklenebiliyor (error.log 2026-11-29)
         if (sade) { SadeGuncelle(); return; }
         bool ic =onizlemeFare || Bounds.Contains(Cursor.Position) || menu.Visible || dilMenusu.Visible;
         if (ic != fareIcerde) { fareIcerde = ic; if (!ic) ustundeki = -1; Invalidate(); }
@@ -1859,8 +2437,8 @@ class Pencere : Form
         {
             string o, t, dd; DateTime z;
             lock (kilit) { o = nOrj; t = nTr; dd = nDurum; z = nZaman; }
-            b = !bolgeVar ? Program.L("Altyazı — bölge seçilmedi", "Subtitles — no area selected") : Program.L("Altyazı  ·  ", "Subtitles  ·") + OcrDilAdi() + " → " + DilAdi(Servis.Hedef);
-            if (!bolgeVar) { u = ""; a = ""; }   // gövdede "bölge seç" kutusu çizilir
+            b = !BolgeHazir ? Program.L("Altyazı — bölge seçilmedi", "Subtitles — no area selected") : Program.L("Altyazı  ·  ", "Subtitles  ·") + (otomatik ? Program.L("Oto  ·  ", "Auto  ·  ") : "") + OcrDilAdi() + " → " + DilAdi(Servis.Hedef);
+            if (!BolgeHazir) { u = ""; a = ""; }   // gövdede "bölge seç" kutusu çizilir
             else if (o.Length == 0) { u = dd; a = ""; sol = true; }
             else { u = o; a = t == "…" ? Program.L("Çevriliyor…", "Translating…") : t; sol = (DateTime.UtcNow - z).TotalSeconds > 15; }
         }
@@ -1887,7 +2465,7 @@ class Pencere : Form
             if (top > 0 && ad.Length > 0) il = Math.Max(0, Math.Min(1, poz / top));
         }
 
-        string imza = b + "\u0001" + u + "\u0001" + a + "\u0001" + yaziBoyu + "\u0001" + sol + "\u0001" + bolgeVar + "\u0001" + (int)(il * 1000);
+        string imza = b + "\u0001" + u + "\u0001" + a + "\u0001" + yaziBoyu + "\u0001" + sol + "\u0001" + BolgeHazir + otomatik + "\u0001" + (int)(il * 1000);
         if (imza != gosterilen)
         {
             gosterilen = imza; ustMetin = u; altMetin = a; baslikMetin = b; ustSoluk = sol; ilerleme = il;
@@ -1907,7 +2485,7 @@ class Pencere : Form
         if (ac)
         {
             if (!altyaziMi) ModDegis("altyazi");
-            if (!bolgeVar) { BolgeSec(); if (!bolgeVar) return; }
+            if (!BolgeHazir) { BolgeSec(); if (!BolgeHazir) return; }
             if (sadeMenu == null)
             {
                 sadeMenu = new ContextMenuStrip { Font = new Font("Segoe UI", 9.5f), Renderer = menu.Renderer };
@@ -1960,49 +2538,65 @@ class Pencere : Form
 
     int sadeNo = -1;            // şeridin ait olduğu altyazı
     float sadeEm;               // çeviri yazı boyu (piksel); altyazıdan altyazıya ancak belirgin farkla değişir
+    int sadeStil;               // sade yazı tipinin stili (SadeAileHazirla)
+    int sadeSatir;              // şeridin ait olduğu altyazının İngilizce satır sayısı
 
     void SadeGuncelle()
     {
-        string t, o; bool yok; Rectangle k; double yk; Rectangle b; int no;
-        lock (kilit) { t = nTr; o = nOrj; yok = nKayboldu || o.Length == 0; k = nKutu; yk = nYuk; b = bolge; no = nNo; }
+        string t, o; bool yok; Rectangle k; double yk; Rectangle b; int no, sat;
+        lock (kilit) { t = nTr; o = nOrj; yok = nKayboldu || o.Length == 0; k = nKutu; yk = nYuk; b = bolge; no = nNo; sat = nSatir; }
         if (t == "…") t = "";   // çeviri gelene kadar yalnızca şerit (İngilizce örtülü kalır)
 
         // OCR her karede kutuyu ve harf boyunu bir iki piksel (bazen yanlış okunan bir parçayla daha fazla) oynatır.
         // Şerit titremesin, boşuna yeniden çizilmesin diye: aynı altyazı boyunca kutu yalnızca büyür (3 px'ten
         // küçük farklar yok sayılır), yazı boyu ise altyazının ilk okunuşunda belirlenir.
-        if (no != sadeNo) { sadeNo = no; sadeKutu = k; if (yk > 0) YaziBoyuAyarla(yk); }
+        if (no != sadeNo) { sadeNo = no; sadeKutu = k; sadeSatir = sat; if (yk > 0) YaziBoyuAyarla(yk, o); }
         else if (!k.IsEmpty)
         {
             if (sadeKutu.IsEmpty) sadeKutu = k;
             else if (k.Left < sadeKutu.Left - 3 || k.Top < sadeKutu.Top - 3 || k.Right > sadeKutu.Right + 3 || k.Bottom > sadeKutu.Bottom + 3)
                 sadeKutu = Rectangle.Union(sadeKutu, k);
         }
-        if (sadeEm <= 0 && yk > 0) YaziBoyuAyarla(yk);
+        if (sat > sadeSatir) sadeSatir = sat;   // aynı altyazıda satır sayısı yalnızca artar (OCR bir satırı kaçırabilir)
+        if (sadeEm <= 0 && yk > 0) YaziBoyuAyarla(yk, o);
         k = sadeKutu;
         float em = (float)Math.Round((sadeEm > 0 ? sadeEm : 30) * sadeOlcek / 100f);
 
-        string imza = yok ? "" : t + "\u0001" + k + "\u0001" + em + "\u0001" + b;
+        string imza = yok ? "" : t + "\u0001" + k + "\u0001" + em + "\u0001" + b + "\u0001" + sadeSatir;
         if (imza == sadeImza) return;
         sadeImza = imza;
         if (yok) { katman.Gizle(); return; }
 
-        if (sadeAile == null) { try { sadeAile = new FontFamily(yaziTipi); } catch { sadeAile = new FontFamily("Segoe UI"); } }
-        int sadeStil = kalin && sadeAile.IsStyleAvailable(FontStyle.Bold) ? (int)FontStyle.Bold
-                     : sadeAile.IsStyleAvailable(FontStyle.Regular) ? (int)FontStyle.Regular : (int)FontStyle.Bold;
+        SadeAileHazirla();
         var ekran = Screen.FromRectangle(b).Bounds;
         Rectangle ing = k.IsEmpty ? new Rectangle(b.X, b.Y + b.Height / 2 - 12, b.Width, 24) : k;
-        int padX = (int)(em * 0.55f) + 4, padY = (int)(em * 0.28f) + 3;
+        // k yazının kendi piksellerine göre (sıkı); siyah kenar çizgisi ve yumuşatma payı için biraz büyütülür
+        int kenar = Math.Max(2, (int)Math.Round(em * 0.08f));
+        ing = Rectangle.Inflate(ing, kenar, kenar);
+        // Kutu iç boşluğu: yanlarda yazı boyunun ~%40'ı, üst-altta ~%15'i (eskiden %55 / %28 + sabit pay)
+        int padX = Math.Max(8, (int)Math.Round(em * 0.4f)), padY = Math.Max(4, (int)Math.Round(em * 0.15f));
         bool hata = t.StartsWith("(");
-        // Satır genişliği: seçilen bölge dar olsa da çeviri gereksiz yere bölünmesin (ekranın en az yarısı)
-        int maxW = Math.Min(ekran.Width - 40, Math.Max(Math.Max(b.Width, ing.Width), ekran.Width / 2)) - 2 * padX;
+        float boy = hata ? em * 0.7f : em;
+        int enGenis = ekran.Width - 40 - 2 * padX;
+        // Satır genişliği: İngilizce tek satırsa çeviri de gereksiz bölünmesin (ekranın en az yarısı).
+        // İngilizce birden çok satırsa çeviri de aynı sayıda, dengeli satıra bölünür: kutu İngilizcenin yüksekliği
+        // kadar olmak zorunda, tek satır uzun çeviri hem geniş hem boş bir kutu bırakıyordu.
+        int maxW = Math.Min(enGenis, Math.Max(ing.Width, ekran.Width / 2));
+        if (t.Length > 0 && sadeSatir >= 2)
+            using (var tek = new GraphicsPath())
+            {
+                tek.AddString(t, sadeAile, sadeStil, boy, new RectangleF(0, 0, 100000, 4000), sadeFormat);
+                float w1 = tek.GetBounds().Width;
+                maxW = (int)Math.Min(enGenis, Math.Max(ing.Width * 1.05f, w1 / sadeSatir * 1.12f));
+            }
 
         using (var yol = new GraphicsPath())
         {
-            Rectangle bant = Rectangle.Inflate(ing, padX / 2 + 2, padY);
+            Rectangle bant = Rectangle.Inflate(ing, padX / 2, padY / 2);
             float dx = 0, dy = 0;
             if (t.Length > 0)
             {
-                yol.AddString(t, sadeAile, sadeStil, hata ? em * 0.7f : em, new RectangleF(0, 0, maxW, 4000), sadeFormat);
+                yol.AddString(t, sadeAile, sadeStil, boy, new RectangleF(0, 0, maxW, 4000), sadeFormat);
                 var tb = yol.GetBounds();
                 dx = ing.X + ing.Width / 2f - (tb.X + tb.Width / 2);
                 // Çeviri İngilizceden yüksekse (fazla satır) gerçek altyazı gibi yukarı doğru büyür; değilse ortalanır
@@ -2020,7 +2614,7 @@ class Pencere : Form
             if (bant.Width < 4 || bant.Height < 4) { katman.Gizle(); return; }
             using (var m = new Matrix()) { m.Translate(dx - bant.X, dy - bant.Y); yol.Transform(m); }
 
-            // Köşeleri pencerenin Region'ı keser; resim düz zemin + yazı (ölçeklemesiz ve hızlı çizim için PArgb)
+            // Köşeleri pencerenin Region'ı keser (yarıçap yazı boyuyla orantılı); resim düz zemin + yazı (PArgb: hızlı çizim)
             var bmp = new Bitmap(bant.Width, bant.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(bmp))
             {
@@ -2031,19 +2625,46 @@ class Pencere : Form
                     using (var br = new SolidBrush(hata ? soluk : Tema.Su.SadeYazi)) g.FillPath(br, yol);
                 }
             }
-            katman.Ciz(bmp, bant.Location);
+            katman.Ciz(bmp, bant.Location, Math.Max(8, Math.Min(18, (int)Math.Round(em * 0.55f))));
             if (sadeSon != null) sadeSon.Dispose();
             sadeSon = bmp; sadeKonum = bant.Location;
-            Kayit.Yaz("şerit " + bant + " yazı " + em.ToString("0") + " harf " + yk.ToString("0") + " kutu " + k);
+            Kayit.Yaz("şerit " + bant + " yazı " + em.ToString("0") + " harf " + yk.ToString("0") + " satır " + sadeSatir + " kutu " + k);
         }
     }
 
-    // OCR harf yüksekliği (ağız payı dahil kelime kutusu) ≈ yazının 0,88 katı → çeviri orijinalle aynı boyda görünür.
+    // OCR'ın verdiği harf yüksekliği = en uzun kelimenin mürekkep yüksekliği; kelimeye göre değişir ("you" ile "doing"
+    // arasında %30 fark var). Bu yüzden sabit çarpan yerine orijinal metin seçili yazı tipiyle çizilip aynı ölçü
+    // (kelime başına mürekkep yüksekliği, en büyüğü) alınır; yazı boyu bunu altyazıdakine eşitleyecek şekilde seçilir.
     // %12'den küçük farklarda eski boy korunur: altyazıdan altyazıya yazı boyu zıplamasın.
-    void YaziBoyuAyarla(double yk)
+    void YaziBoyuAyarla(double yk, string orj)
     {
-        float hedef = (float)Math.Round(Math.Max(16, Math.Min(60, yk * 1.12)));
+        SadeAileHazirla();
+        float hedef = SadeEmHesapla(sadeAile, sadeStil, orj, yk);
+        hedef = (float)Math.Round(Math.Max(12, Math.Min(72, hedef)));
         if (sadeEm <= 0 || Math.Abs(hedef - sadeEm) > sadeEm * 0.12f) sadeEm = hedef;
+    }
+
+    void SadeAileHazirla()
+    {
+        if (sadeAile == null) { try { sadeAile = new FontFamily(yaziTipi); } catch { sadeAile = new FontFamily("Segoe UI"); } }
+        sadeStil = kalin && sadeAile.IsStyleAvailable(FontStyle.Bold) ? (int)FontStyle.Bold
+                 : sadeAile.IsStyleAvailable(FontStyle.Regular) ? (int)FontStyle.Regular : (int)FontStyle.Bold;
+    }
+
+    // yk: OCR'daki en uzun kelimenin yüksekliği (px). Dönen: bu yazı tipinde aynı kelimeleri aynı boyda gösteren em (px).
+    public static float SadeEmHesapla(FontFamily aile, int stil, string orj, double yk)
+    {
+        const float olcu = 100f;
+        float enUzun = 0;
+        if (!string.IsNullOrEmpty(orj))
+            foreach (var kelime in orj.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                using (var p = new GraphicsPath())
+                {
+                    p.AddString(kelime, aile, stil, olcu, PointF.Empty, StringFormat.GenericTypographic);
+                    enUzun = Math.Max(enUzun, p.GetBounds().Height);
+                }
+        if (enUzun < olcu * 0.3f) enUzun = olcu * 0.9f;   // ölçülemediyse: kuyruklu-şapkalı kelime varsayımı
+        return (float)(yk * olcu / enUzun);
     }
 
     Dugme Ekle(Rectangle r, string yazi, bool ikon, string ipucu, Action tik)
@@ -2074,6 +2695,10 @@ class Pencere : Form
         {
             x -= 28; Ekle(new Rectangle(x, y, 28, h), "", true, Program.L("Sade altyazı: pencere gizlenir, altyazının yerinde yalnızca çeviri görünür", "Clean subtitles: hides the window and shows only the translation over the subtitles"), () => SadeDegis(true));
             x -= 74; Ekle(new Rectangle(x, y, 72, h), Program.L("Bölge seç", "Select area"), false, Program.L("Altyazının çıktığı ekran bölgesini seç", "Select the screen area where subtitles appear"), BolgeSec);
+            x -= 44; Ekle(new Rectangle(x, y, 42, h), Program.L("Oto", "Auto"), false,
+                otomatik ? Program.L("Altyazıyı otomatik bul: açık (kapatmak için tıkla)", "Find subtitles automatically: on (click to turn off)")
+                         : Program.L("Altyazıyı otomatik bul: kapalı (açmak için tıkla)", "Find subtitles automatically: off (click to turn on)"),
+                () => OtoDegis(!otomatik)).Secili = otomatik;
         }
         else
         {
@@ -2199,7 +2824,7 @@ class Pencere : Form
             using (var br = new SolidBrush(Color.FromArgb(140, trRenk))) g.FillRectangle(br, 0, BASLIK - 2, (int)(W * ilerleme), 2);
 
         int ust = BASLIK + 2;
-        if (altyaziMi && !bolgeVar)
+        if (altyaziMi && !BolgeHazir)
         {
             // Bölge seçilmemiş: tıklanabilir büyük kutu
             bolgeKutusu = new Rectangle(14, ust + 8, W - 28, H - ust - 18);
@@ -2211,7 +2836,7 @@ class Pencere : Form
             var r1 = new Rectangle(bolgeKutusu.X, bolgeKutusu.Y, bolgeKutusu.Width, bolgeKutusu.Height / 2 + 4);
             var r2 = new Rectangle(bolgeKutusu.X, r1.Bottom, bolgeKutusu.Width, bolgeKutusu.Bottom - r1.Bottom - 4);
             Yaz(g, Program.L("Altyazı bölgesini seçmek için tıkla", "Click to select the subtitle area"), r1, trRenk, Math.Min(yaziBoyu, 14), StringAlignment.Far);
-            Yaz(g, Program.L("Altyazının çıktığı yeri fareyle çerçevele", "Drag a box around where the subtitles appear"), r2, soluk, Math.Min(yaziBoyu, 14) - 3, StringAlignment.Near);
+            Yaz(g, Program.L("ya da üstteki Oto ile otomatik buldur", "or let Auto at the top find them"), r2, soluk, Math.Min(yaziBoyu, 14) - 3, StringAlignment.Near);
         }
         else
         {
@@ -2285,6 +2910,7 @@ class Pencere : Form
         if (tepsi != null) { tepsi.Visible = false; tepsi.Dispose(); }
         if (katman != null) katman.Close();
         if (Servis.Yerel != null) Servis.Yerel.Dispose();
+        if (Servis.Opus != null) Servis.Opus.Dispose();
         if (onizlemeDosya == null && WindowState == FormWindowState.Normal)
         {
             Ayarlar.Yaz("X", Left); Ayarlar.Yaz("Y", Top); Ayarlar.Yaz("Genislik", Width); Ayarlar.Yaz("Yukseklik", Height);
@@ -2338,10 +2964,13 @@ class SadeKatman : Form
         try { SetWindowDisplayAffinity(Handle, 0x11); } catch { }   // altyazıyı okurken kendi çevirisini görmesin
     }
 
-    public void Ciz(Bitmap bmp, Point konum)
+    // DİKKAT: Opacity 1.0 yapılırsa pencere katmanlı olmaz, ekran kopyasından gizlenemez (program kendi şeridini okur)
+    int yaricap = -1;
+    public void Ciz(Bitmap bmp, Point konum, int r)
     {
         resim = bmp;
         if (!IsHandleCreated) CreateHandle();
+        if (r != yaricap) { yaricap = r; bolgeBoyu = Size.Empty; }
         // NOACTIVATE (+ ilk seferde SHOWWINDOW); en üstte kal (oynatıcı tam ekrana geçse bile)
         SetWindowPos(Handle, new IntPtr(-1), konum.X, konum.Y, bmp.Width, bmp.Height, 0x0010 | (gorunur ? 0u : 0x0040u));
         gorunur = true;
@@ -2351,7 +2980,7 @@ class SadeKatman : Form
             var eski = Region;
             using (var p = new GraphicsPath())
             {
-                int d = Math.Min(20, bmp.Height * 2 / 3), w = bmp.Width, h = bmp.Height;
+                int d = Math.Min(yaricap * 2, bmp.Height), w = bmp.Width, h = bmp.Height;
                 p.AddArc(0, 0, d, d, 180, 90); p.AddArc(w - d, 0, d, d, 270, 90);
                 p.AddArc(w - d, h - d, d, d, 0, 90); p.AddArc(0, h - d, d, d, 90, 90);
                 p.CloseFigure();
@@ -2561,7 +3190,7 @@ static class Program
         Ad = Tr ? "Underline Çeviri" : "Underline Translate";
     }
 
-    public const string Surum = "1.0.0";
+    public const string Surum = "1.1.0";
     public const string Depo = "https://github.com/DeloryNN/underline";
 
     // Ayarların ve önbelleğin klasörü. Exe'nin yanında settings.ini varsa orası (taşınabilir kullanım),
@@ -2627,6 +3256,101 @@ static class Program
         ServicePointManager.Expect100Continue = false;
         int li = Array.IndexOf(args, "--logo-yaz");
         if (li >= 0 && li + 1 < args.Length) { Logo.Yaz(args[li + 1]); return; }
+        // Deneme: --bul-dene klasör kayıt.txt → klasördeki ekran resimlerini (png, ada göre sırayla) otomatik bulmaya verir,
+        // bulunan bölgeyi ve o bölgeden okunan altyazıyı kayda yazar
+        int bi = Array.IndexOf(args, "--bul-dene");
+        if (bi >= 0 && bi + 2 < args.Length)
+        {
+            Kayit.Dosya = args[bi + 2];
+            var ocr = EkranOkuyucu.Olustur(args.Length > bi + 3 ? args[bi + 3] : "en-US");
+            var bul = new AltyaziBulucu();
+            var dosyalar = Directory.GetFiles(args[bi + 1], "*.png"); Array.Sort(dosyalar);
+            Rectangle kilitli = Rectangle.Empty;
+            foreach (var d in dosyalar)
+            {
+                using (var ham = new Bitmap(d))
+                using (var bmp = ham.Clone(new Rectangle(0, 0, ham.Width, ham.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    var ekr = new Rectangle(0, 0, bmp.Width, bmp.Height);
+                    int t0 = Environment.TickCount;
+                    var r = Pencere.OtoTaraResim(bul, ocr, bmp, ekr);
+                    Kayit.Yaz(Path.GetFileName(d) + ": tarama " + (Environment.TickCount - t0) + " ms" + (r.IsEmpty ? "" : ", bölge " + r));
+                    if (!r.IsEmpty) kilitli = r;
+                    if (!kilitli.IsEmpty)
+                    {
+                        using (var parca = bmp.Clone(kilitli, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                        {
+                            byte[] b = null; EkranOkuyucu.Kopyala(parca, ref b); EkranOkuyucu.Maskele(b);
+                            Kayit.Yaz("   bölgeden okunan: \"" + ocr.Oku(b, parca.Width, parca.Height, bul.OrtaX - kilitli.X, bul.OrtaTol) + "\"");
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        // Deneme: --oku-dene klasör x,y,w,h kayıt.txt → elle seçilmiş bölgeyle (genişletilerek) okur, metni ve kapladığı kutuyu yazar
+        int oi = Array.IndexOf(args, "--oku-dene");
+        if (oi >= 0 && oi + 3 < args.Length)
+        {
+            Kayit.Dosya = args[oi + 3];
+            var ocr = EkranOkuyucu.Olustur("en-US");
+            var p = args[oi + 2].Split(',');
+            var r0 = new Rectangle(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
+            var dosyalar = Directory.GetFiles(args[oi + 1], "*.png"); Array.Sort(dosyalar);
+            foreach (var d in dosyalar)
+                using (var ham = new Bitmap(d))
+                {
+                    Rectangle cek;
+                    var r = Pencere.Genislet(r0, new Rectangle(0, 0, ham.Width, ham.Height), out cek);
+                    using (var parca = ham.Clone(r, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                    {
+                        byte[] b = null; EkranOkuyucu.Kopyala(parca, ref b); EkranOkuyucu.Maskele(b);
+                        string m = ocr.Oku(b, parca.Width, parca.Height, -1, 0, cek);
+                        var k = ocr.Kutu;
+                        Kayit.Yaz(Path.GetFileName(d) + ": \"" + m + "\"  kutu y=" + (r.Y + k.Y) + ".." + (r.Y + k.Bottom) + " harf " + ocr.Yukseklik.ToString("0.0")
+                                  + " → em Arial " + Pencere.SadeEmHesapla(new FontFamily("Arial"), 0, m, ocr.Yukseklik).ToString("0")
+                                  + ", Segoe UI Semibold " + Pencere.SadeEmHesapla(new FontFamily("Segoe UI Semibold"), 0, m, ocr.Yukseklik).ToString("0")
+                                  + " (eski " + Math.Round(ocr.Yukseklik * 1.12) + ")");
+                    }
+                }
+            return;
+        }
+        // Deneme: --ceviri-dene girdi.txt çıktı.txt → her satırı altyazı çevirisinden geçirip yazar (yerel motor, en→hedef)
+        int ci = Array.IndexOf(args, "--ceviri-dene");
+        if (ci >= 0 && ci + 2 < args.Length)
+        {
+            // Ardışık satırlar ardışık altyazı sayılır (bağlam); boş satır bağlamı sıfırlar. --toplu: şarkı modu gibi hepsi birlikte.
+            Servis.Opus = new OpusCeviri(ExeKlasoru);
+            var cikti = new StringBuilder();
+            int t0 = Environment.TickCount;
+            Servis.Opus.Isit("en", "tr");
+            cikti.Append("# model yükleme: ").Append(Environment.TickCount - t0).Append(" ms").Append(Servis.Opus.YuklemeHatasi != null ? " HATA: " + Servis.Opus.YuklemeHatasi : "").Append('\n');
+            var satirlar = File.ReadAllLines(args[ci + 1], Encoding.UTF8);
+            if (Array.IndexOf(args, "--toplu") >= 0)
+            {
+                var l = new List<string>(); foreach (var s in satirlar) if (s.Trim().Length > 0) l.Add(s.Trim());
+                t0 = Environment.TickCount;
+                var c = Servis.Cevir(l);
+                cikti.Append("# toplu: ").Append(l.Count).Append(" satır, ").Append(Environment.TickCount - t0).Append(" ms\n");
+                foreach (var s in l) cikti.Append(s).Append("\n   -> ").Append(c.ContainsKey(s) ? c[s] : "?").Append('\n');
+            }
+            else
+            {
+                string onceki = null, oncekiC = null;
+                foreach (var s in satirlar)
+                {
+                    if (s.Trim().Length == 0) { onceki = null; cikti.Append('\n'); continue; }
+                    string c; int t = Environment.TickCount;
+                    try { c = Servis.CevirAltyazi(s, "en", onceki, oncekiC); } catch (Exception e) { c = "HATA: " + e.Message; }
+                    bool bagli = Servis.SonServis.Contains("(");
+                    cikti.Append(s).Append("\n   -> ").Append(c).Append("   [").Append(Environment.TickCount - t).Append(" ms").Append(bagli ? ", bağlamlı" : "").Append("]\n");
+                    onceki = s; oncekiC = c;
+                }
+            }
+            Servis.Opus.Dispose();
+            File.WriteAllText(args[ci + 2], cikti.ToString(), new UTF8Encoding(false));
+            return;
+        }
         // Çökme yakalayıcı: arayüz hataları program kapanmadan bildirilir, diğer iş parçalarındakiler kayda geçer.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (s, e) => HataYakala(e.Exception, false);

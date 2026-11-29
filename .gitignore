@@ -12,6 +12,8 @@ error.log
 # Large downloaded files (included in the release zip; see README to get them when building from source)
 translation/engine/
 translation/models/
+translation/opus/
+translation/runtime/
 
 # Old backups
 *.yedek*

@@ -6,17 +6,18 @@ $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 & "$dir\build.ps1"
 if (-not (Test-Path "$dir\Underline.exe")) { throw "Build failed." }
-foreach ($g in "translation\engine\translateLocally.exe", "translation\models", "LICENSE", "THIRD-PARTY-NOTICES.txt", "README.md", "installer\Setup.cs") {
+foreach ($g in "translation\runtime\onnxruntime.dll", "translation\opus\entr\decoder.onnx", "LICENSE", "THIRD-PARTY-NOTICES.txt", "README.md", "installer\Setup.cs") {
     if (-not (Test-Path "$dir\$g")) { throw "Missing: $g" }
 }
 $v = (Get-Item "$dir\Underline.exe").VersionInfo; $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
 $dist = "$dir\dist"; $stage = "$dist\Underline"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-New-Item -ItemType Directory -Force "$stage\translation\engine" | Out-Null
+New-Item -ItemType Directory -Force "$stage\translation" | Out-Null
 Copy-Item "$dir\Underline.exe", "$dir\LICENSE", "$dir\THIRD-PARTY-NOTICES.txt", "$dir\README.md" $stage
-Copy-Item "$dir\translation\engine\translateLocally.exe" "$stage\translation\engine\"
-Copy-Item "$dir\translation\models" "$stage\translation\models" -Recurse
-Copy-Item "$dir\translation\add-language.ps1" "$stage\translation\"
+# Translation engine: OPUS-MT (ONNX) + ONNX Runtime. The old engine (translateLocally + Firefox models) is disabled
+# in the code for now and is not packaged.
+Copy-Item "$dir\translation\runtime" "$stage\translation\runtime" -Recurse
+Copy-Item "$dir\translation\opus" "$stage\translation\opus" -Recurse
 
 # Zip with forward-slash entry names (Compress-Archive in PowerShell 5.1 uses backslashes, which some unzip tools mishandle)
 Add-Type -AssemblyName System.IO.Compression.FileSystem

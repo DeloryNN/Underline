@@ -10,6 +10,43 @@ Yayın paketinde aşağıdaki üçüncü taraf parçalar da bulunur; her biri ke
 lisansına tabidir.
 
 
+A) OPUS-MT tc-big English→Turkish model  —  translation\opus\entr\*
+--------------------------------------------------------------------
+Model: Helsinki-NLP/opus-mt-tc-big-en-tr (Language Technology Research Group,
+University of Helsinki), https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-tr
+ONNX conversion (int8): https://huggingface.co/onnx-community/opus-mt-tc-big-en-tr
+encoder.onnx = encoder_model_quantized.onnx, MODIFIED by the Underline project
+(see vocabulary trimming below).
+decoder.onnx = decoder_model_merged_quantized.onnx, MODIFIED by the Underline
+project: the output layer (lm_head) was rewritten to use the existing 8-bit
+shared weights directly (MatMulInteger) and the unused 32-bit copy of those
+weights was removed (smaller and faster; translations practically unchanged).
+The script that makes this change: tools\shrink-decoder.py.
+Vocabulary trimming (both files): the shared 57,060-piece vocabulary was cut
+to the pieces each side can use - the encoder's token embedding keeps only the
+pieces of source.spm, the decoder's token embedding, output layer and
+final_logits_bias keep only the pieces of target.spm (about 32,000 each, plus
+eos/pad/unk). The kept original token ids are listed in encoder_ids.json and
+decoder_ids.json. No weight values were changed, only rows/columns removed;
+translations were identical in our tests. Script: tools\trim-vocab.py.
+License: Creative Commons Attribution 4.0 International (CC-BY-4.0),
+https://creativecommons.org/licenses/by/4.0/
+Citation: Tiedemann, J. & Thottingal, S. (2020). OPUS-MT — Building open
+translation services for the World. EAMT 2020.
+
+
+B) ONNX Runtime (Microsoft)  —  translation\runtime\onnxruntime.dll
+-------------------------------------------------------------------
+Version 1.32.0, official NuGet package Microsoft.ML.OnnxRuntime, unmodified.
+Source: https://github.com/microsoft/onnxruntime
+MIT License, Copyright (c) Microsoft Corporation. Full license text and
+ONNX Runtime's own third-party notices: translation\runtime\LICENSE-onnxruntime.txt
+and translation\runtime\ThirdPartyNotices-onnxruntime.txt.
+
+
+The components below (1, 2) belong to the previous translation engine, which is
+currently disabled and not included in the release package.
+
 1) translateLocally  —  translation\engine\translateLocally.exe
 -----------------------------------------------------------
 Source: https://github.com/XapaJIaMnu/translateLocally

@@ -101,6 +101,12 @@ static class Setup
     {
         dir = Path.GetFullPath(dir);
         StopRunning(dir);
+        // Update: the translation folder is fully replaced by the payload, so files of an older engine
+        // (translateLocally + Firefox models in 1.0.0) do not stay behind
+        string tr = Path.Combine(dir, "translation");
+        if (Directory.Exists(tr) && File.Exists(Path.Combine(dir, "Underline.exe")))   // only inside an existing Underline install
+            for (int i = 0; i < 6; i++) { try { Directory.Delete(tr, true); break; } catch { Thread.Sleep(500); } }
+        RemoveEngineCopies();
         Directory.CreateDirectory(dir);
         long total = 0;
         using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
@@ -193,7 +199,23 @@ static class Setup
         StopRunning(dir);
         foreach (var l in new[] { StartMenuLink, DesktopLink }) try { if (File.Exists(l)) File.Delete(l); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
-        // Copies of the translation models that Underline made for translateLocally
+        RemoveEngineCopies();
+        if (removeSettings) try { Directory.Delete(SettingsDir, true); } catch { }
+
+        // Delete the program files. Only files we know about, then the folder if it is empty.
+        foreach (var rel in new[] { "Underline.exe", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "settings.ini", "error.log" })
+            try { File.Delete(Path.Combine(dir, rel)); } catch { }
+        foreach (var sub in new[] { "translation", "cache" })
+            try { if (Directory.Exists(Path.Combine(dir, sub))) Directory.Delete(Path.Combine(dir, sub), true); } catch { }
+        // uninstall.exe is running, so it removes itself (and the empty folder) a moment after it exits
+        string me = Application.ExecutablePath;
+        string cmd = "/c ping -n 3 127.0.0.1 >nul & del /f /q \"" + me + "\" & rmdir \"" + dir + "\"";
+        Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
+    }
+
+    // Copies of the translation models that Underline 1.0.0 made for translateLocally
+    static void RemoveEngineCopies()
+    {
         try
         {
             string tl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "translateLocally");
@@ -208,17 +230,6 @@ static class Setup
             }
         }
         catch { }
-        if (removeSettings) try { Directory.Delete(SettingsDir, true); } catch { }
-
-        // Delete the program files. Only files we know about, then the folder if it is empty.
-        foreach (var rel in new[] { "Underline.exe", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "settings.ini", "error.log" })
-            try { File.Delete(Path.Combine(dir, rel)); } catch { }
-        foreach (var sub in new[] { "translation", "cache" })
-            try { if (Directory.Exists(Path.Combine(dir, sub))) Directory.Delete(Path.Combine(dir, sub), true); } catch { }
-        // uninstall.exe is running, so it removes itself (and the empty folder) a moment after it exits
-        string me = Application.ExecutablePath;
-        string cmd = "/c ping -n 3 127.0.0.1 >nul & del /f /q \"" + me + "\" & rmdir \"" + dir + "\"";
-        Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
     }
 }
 
