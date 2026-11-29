@@ -1439,6 +1439,9 @@ class Pencere : Form
         if (Array.IndexOf(args, "--oto") >= 0) otomatik = true;
         if (altyaziMi && !BolgeHazir && onizlemeDosya == null) Shown += (s, e) => BeginInvoke((Action)BolgeSec);
         altyaziDili = Ayarlar.Metin("AltyaziDili", "");
+        // Altyazı dili hedef dille aynıysa hiçbir şey çevrilmez (yanlışlıkla seçilmiş olabilir) → yeniden otomatik seç
+        if (altyaziDili.Length >= 2 && Servis.Hedef != null &&
+            altyaziDili.Substring(0, 2).Equals(Servis.Hedef, StringComparison.OrdinalIgnoreCase)) altyaziDili = "";
         if (altyaziDili.Length == 0)
         {
             var dl = EkranOkuyucu.Diller();
