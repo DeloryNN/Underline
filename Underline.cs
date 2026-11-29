@@ -1374,7 +1374,7 @@ class Pencere : Form
     // Sade altyazı görünümü (settings.ini SadeGorunum): "klasik" (koyu kutu, her altyazıya göre boyutlanır),
     // "sabit" (koyu kutu, en büyük altyazıya göre büyür, küçülmez), "video" (kutu yok, İngilizce videonun renkleriyle örtülür)
     string sadeGorunum = "klasik";
-    int sadeOpak = 95;          // koyu kutunun opaklığı (%; SadeOpaklik). 100 olamaz: pencere ekran kopyasından gizlenemez
+    int sadeOpak = 95;          // koyu kutunun opaklığı (%; SadeOpaklik, 40–100). 100 → pencerede 0,999 (SadeKatman.Ciz)
     readonly System.Windows.Forms.Timer zamanlayici = new System.Windows.Forms.Timer();
     ContextMenuStrip menu;
 
@@ -1411,7 +1411,7 @@ class Pencere : Form
         sadeGorunum = GorunumKodu(Ayarlar.Metin("SadeGorunum", "klasik"));
         int sgi = Array.IndexOf(args, "--sade-gorunum");
         if (sgi >= 0 && sgi + 1 < args.Length) sadeGorunum = GorunumKodu(args[sgi + 1]);
-        sadeOpak = Math.Max(40, Math.Min(95, Ayarlar.Sayi("SadeOpaklik", 95)));
+        sadeOpak = Math.Max(40, Math.Min(100, Ayarlar.Sayi("SadeOpaklik", 95)));
         sadeKutuRenk = Ayarlar.Metin("SadeKutuRengi", ""); sadeYaziRenk = Ayarlar.Metin("SadeYaziRengi", "");
         SadeKatman.Ozel = RenkCoz(sadeKutuRenk, Color.Empty);
         int ti = Array.IndexOf(args, "--tema");
@@ -2002,7 +2002,7 @@ class Pencere : Form
         boy.DropDownOpening += (s, e) => Isaretle(boy.DropDownItems, sadeOlcek);
 
         var opak = new ToolStripMenuItem(Program.L("Kutu opaklığı", "Box opacity"));
-        foreach (var v0 in new[] { 95, 85, 75, 65, 50 })
+        foreach (var v0 in new[] { 100, 95, 85, 75, 65, 50 })
         {
             int v = v0;
             var it = new ToolStripMenuItem("%" + v + (v == 95 ? Program.L("  (varsayılan)", "  (default)") : "")) { Tag = v };
@@ -3241,7 +3241,9 @@ class SadeKatman : Form
         resim = bmp;
         if (!IsHandleCreated) CreateHandle();
         if (r != yaricap) { yaricap = r; bolgeBoyu = Size.Empty; }
-        opak = Math.Max(0.3, Math.Min(0.99, opak));
+        // %100 seçilince 0,999 kullanılır (WinForms bunu 254/255 yapar, gözle tam opak): tam 1.0'da pencere katmanlı
+        // olmaz, ekran kopyasından gizlenemez ve program kendi şeridini okuyup titrer
+        opak = Math.Max(0.3, Math.Min(0.999, opak));
         if (Math.Abs(Opacity - opak) > 0.004) Opacity = opak;
         // NOACTIVATE (+ ilk seferde SHOWWINDOW); en üstte kal (oynatıcı tam ekrana geçse bile)
         SetWindowPos(Handle, new IntPtr(-1), konum.X, konum.Y, bmp.Width, bmp.Height, 0x0010 | (gorunur ? 0u : 0x0040u));
